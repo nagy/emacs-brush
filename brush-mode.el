@@ -63,6 +63,16 @@ limit."
   :type '(choice (natnum :tag "Lines") (const :tag "No limit" nil))
   :group 'brush)
 
+;;; Faces
+
+(defface brush-date
+  '((t :inherit org-date))
+  "Face of a timestamp in the Time column.
+The face inherits `org-date', so a timestamp looks the same as in an
+Org buffer.  Org stays optional, because Emacs ignores an undefined
+parent face."
+  :group 'brush)
+
 (defvar brush--session-counter 0
   "Global counter that names new brush sessions.")
 
@@ -652,7 +662,7 @@ keymaps.
   :interactive nil
   (setq-local buffer-read-only nil)
   (setq-local list-mode-columns
-              [("Time" 8 nil :face shadow)
+              [("Time" 8 nil :face brush-date)
                ("Command" 0 nil)
                ("Status" 9 nil)])
   (setq-local list-mode-default-sort-key nil)
