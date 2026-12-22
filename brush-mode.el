@@ -43,6 +43,7 @@
 
 (require 'cl-lib)
 (require 'subr-x)
+(require 'cursor-sensor)
 (require 'list-mode)
 (require 'brush)
 
@@ -428,9 +429,10 @@ limit."
             (goto-char start)
             (insert (propertize prefix
                                 'read-only t
-                                'rear-nonsticky t
                                 'brush-prompt t
+                                'cursor-intangible t
                                 'face 'minibuffer-prompt))
+            (put-text-property (1- (point)) (point) 'rear-nonsticky t)
             (set-marker brush-mode--prompt-marker start)
             (setq-local brush-mode--prompt-prefix-length (length prefix)
                         brush-mode--prompt-live t)
@@ -502,8 +504,18 @@ limit."
   (unless brush-mode--updating-prompt
     (brush-mode--capture-prompt-state)))
 
+(defun brush-mode--leave-prompt-prefix ()
+  "Move point to the prompt input when it sits in the read-only prefix."
+  (when brush-mode--prompt-live
+    (when-let* ((start (brush-mode--prompt-start)))
+      (let ((input-start (+ start brush-mode--prompt-prefix-length)))
+        (when (and (>= (point) start)
+                   (< (point) input-start))
+          (goto-char input-start))))))
+
 (defun brush-mode--post-command ()
-  "Keep prompt state and keymap in step with point."
+  "Keep point out of the prompt prefix and prompt state in step."
+  (brush-mode--leave-prompt-prefix)
   (brush-mode--capture-prompt-state)
   (brush-mode--update-prompt-map))
 
@@ -662,6 +674,7 @@ keymaps.
   ;; `list-mode-evil-mode' after it and the optional brush-evil layer
   ;; installs its own bindings.
   (add-hook 'brush-mode-hook #'brush-mode--disable-parent-evil nil t)
+  (cursor-intangible-mode 1)
   (add-hook 'list-mode-after-render-functions
             #'brush-mode--render-prompt nil t)
   (add-hook 'post-command-hook #'brush-mode--post-command nil t)
