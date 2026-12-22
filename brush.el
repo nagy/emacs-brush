@@ -7,7 +7,7 @@
 ;; Created: December 22, 2026
 ;; Version: 0.1.0
 ;; Homepage: https://github.com/nagy/emacs-brush
-;; Package-Requires: ((emacs "31.1"))
+;; Package-Requires: ((emacs "31.1") (list-mode "0.1.0"))
 ;; SPDX-License-Identifier: AGPL-3.0-or-later
 ;; Keywords: tools
 
@@ -32,8 +32,11 @@
 ;; creates a clean non-interactive shell with the standard Bash builtins;
 ;; `brush-session-run' runs shell source in it and returns a
 ;; `brush-execution' while keeping variables, functions and the working
-;; directory for the next call.  `brush-session-close' releases the
-;; native handle explicitly, and the garbage collector drops it too.
+;; directory for the next call.  `brush-session-run-async' runs shell
+;; source on the worker runtime, keeps the session's commands in a FIFO
+;; queue, and calls its callback on completion.  `brush-session-close'
+;; releases the native handle explicitly, and the garbage collector
+;; drops it too.
 ;;
 ;; A `brush-session' is a `seq.el' sequence of its executions, oldest
 ;; first.  Each `brush-execution' is a read-only `map.el' map with the
@@ -56,16 +59,32 @@
 
 (declare-function brush-core-session-start "ext:brush-core" ())
 (declare-function brush-core-session-run "ext:brush-core" (session command))
+(declare-function brush-core-session-run-async "ext:brush-core" (session command))
+(declare-function brush-core-session-poll "ext:brush-core" (session))
+(declare-function brush-core-session-cancel "ext:brush-core" (session))
+(declare-function brush-core-session-cwd "ext:brush-core" (session))
 (declare-function brush-core-session-close "ext:brush-core" (session))
 
 (cl-defstruct (brush-execution (:conc-name brush-execution-))
-  "The command, output and exit status of one shell execution."
-  command stdout stderr status)
+  "The command, output and exit status of one shell execution.
+ID is unique in its session.  STATE is one of `queued', `running',
+`done', `cancelled' or `error'.  STARTED and FINISHED are float
+times, and ERROR holds the message of a failed run."
+  command stdout stderr status id state started finished error)
+
+(cl-defstruct (brush-job (:conc-name brush-job-))
+  "One queued async execution and the callback that receives it."
+  execution callback)
 
 (cl-defstruct (brush-session (:conc-name brush-session-))
   "A live brush shell handle and its recorded executions."
   handle
-  (executions-reversed nil))
+  (executions-reversed nil)
+  (next-id 0)
+  (queue nil)
+  (current nil)
+  (timer nil)
+  (cwd nil))
 
 (defun brush-session-executions (session)
   "Return SESSION's executions, oldest first."
@@ -181,36 +200,241 @@ With TESTFN, compare keys using TESTFN instead of the fast slot lookup."
 
 (defun brush-session-start ()
   "Start a new brush shell session and return it."
-  (make-brush-session :handle (brush-core-session-start)))
+  (let* ((handle (brush-core-session-start))
+         (session (make-brush-session :handle handle)))
+    (setf (brush-session-cwd session)
+          (condition-case nil
+              (brush-core-session-cwd handle)
+            (error nil)))
+    session))
+
+(defun brush-session-busy-p (session)
+  "Return non-nil when SESSION has an active or queued async execution."
+  (and (or (brush-session-current session)
+           (brush-session-queue session))
+       t))
+
+(defun brush--next-id (session)
+  "Return SESSION's next execution id and advance its counter."
+  (let ((id (brush-session-next-id session)))
+    (setf (brush-session-next-id session) (1+ id))
+    id))
+
+(defun brush--update-cwd (session handle)
+  "Update SESSION's working directory from native HANDLE."
+  (condition-case nil
+      (setf (brush-session-cwd session)
+            (brush-core-session-cwd handle))
+    (error nil)))
+
+(defun brush--mark-cancelled (execution)
+  "Mark EXECUTION as cancelled and record its finish time."
+  (setf (brush-execution-state execution) 'cancelled
+        (brush-execution-finished execution) (float-time)))
+
+(defun brush--call-callback (job)
+  "Call JOB's callback with its execution, reporting callback errors."
+  (let ((callback (brush-job-callback job)))
+    (when (functionp callback)
+      (condition-case err
+          (funcall callback (brush-job-execution job))
+        (error
+         (message "Brush callback failed: %s" (error-message-string err)))))))
+
+(defun brush--cancel-pending (session)
+  "Cancel SESSION's active and queued jobs and call their callbacks."
+  (let ((jobs nil))
+    (when-let* ((current (brush-session-current session)))
+      (setf (brush-session-current session) nil)
+      (brush--mark-cancelled (brush-job-execution current))
+      (push current jobs))
+    (let ((queued (brush-session-queue session)))
+      (setf (brush-session-queue session) nil)
+      (dolist (job queued)
+        (brush--mark-cancelled (brush-job-execution job))
+        (push job jobs)))
+    (dolist (job (nreverse jobs))
+      (brush--call-callback job))))
+
+(defun brush--stop-timer (session)
+  "Stop SESSION's poll timer when it runs."
+  (when-let* ((timer (brush-session-timer session)))
+    (cancel-timer timer)
+    (setf (brush-session-timer session) nil)))
+
+(defun brush--stop-timer-if-idle (session)
+  "Stop SESSION's poll timer when it has no active job."
+  (unless (brush-session-current session)
+    (brush--stop-timer session)))
+
+(defun brush--ensure-timer (session)
+  "Start SESSION's poll timer when it is not running."
+  (unless (brush-session-timer session)
+    (setf (brush-session-timer session)
+          (run-at-time 0.02 0.02 #'brush--poll session))))
+
+(defun brush--start-next (session)
+  "Start SESSION's next queued job when none is active."
+  (when (and (null (brush-session-current session))
+             (brush-session-queue session))
+    (if (not (brush-session-handle session))
+        (brush--cancel-pending session)
+      (let ((job (car (brush-session-queue session))))
+        (setf (brush-session-queue session)
+              (cdr (brush-session-queue session)))
+        (setf (brush-session-current session) job)
+        (let ((execution (brush-job-execution job)))
+          (setf (brush-execution-state execution) 'running
+                (brush-execution-started execution) (float-time))
+          (condition-case err
+              (brush-core-session-run-async
+               (brush-session-handle session)
+               (brush-execution-command execution))
+            (error
+             (setf (brush-execution-state execution) 'error
+                   (brush-execution-error execution) (error-message-string err)
+                   (brush-execution-finished execution) (float-time))
+             (setf (brush-session-current session) nil)
+             (brush--call-callback job)
+             (brush--start-next session)))
+          (when (brush-session-current session)
+            (brush--ensure-timer session)))))))
+
+(defun brush--poll (session)
+  "Collect SESSION's active async outcome and advance its queue."
+  (when-let* ((job (brush-session-current session))
+              (handle (brush-session-handle session)))
+    (let* ((answer (condition-case err
+                       (list 'ok (brush-core-session-poll handle))
+                     (error (list 'error (error-message-string err)))))
+           (kind (car answer))
+           (value (cadr answer)))
+      (cond
+       ((eq kind 'error)
+        (let ((execution (brush-job-execution job)))
+          (setf (brush-execution-state execution) 'error
+                (brush-execution-error execution) value
+                (brush-execution-finished execution) (float-time))
+          (brush--update-cwd session handle)
+          (setf (brush-session-current session) nil)
+          (brush--start-next session)
+          (brush--stop-timer-if-idle session)
+          (brush--call-callback job)))
+       ((null value) nil)
+       ((eq value 'cancelled)
+        (brush--mark-cancelled (brush-job-execution job))
+        (brush--update-cwd session handle)
+        (setf (brush-session-current session) nil)
+        (brush--start-next session)
+        (brush--stop-timer-if-idle session)
+        (brush--call-callback job))
+       ((consp value)
+        (pcase-let ((`(,stdout ,stderr ,status ,exited) value))
+          (let ((execution (brush-job-execution job)))
+            (setf (brush-execution-stdout execution) stdout
+                  (brush-execution-stderr execution) stderr
+                  (brush-execution-status execution) status
+                  (brush-execution-state execution) 'done
+                  (brush-execution-finished execution) (float-time))
+            (setf (brush-session-current session) nil)
+            (if exited
+                (let ((queued (brush-session-queue session)))
+                  (setf (brush-session-handle session) nil
+                        (brush-session-queue session) nil)
+                  (dolist (queued-job queued)
+                    (brush--mark-cancelled (brush-job-execution queued-job)))
+                  (brush--stop-timer session)
+                  (brush--call-callback job)
+                  (dolist (queued-job queued)
+                    (brush--call-callback queued-job)))
+              (brush--update-cwd session handle)
+              (brush--start-next session)
+              (brush--stop-timer-if-idle session)
+              (brush--call-callback job)))))))))
 
 (defun brush-session-close (session)
   "Close SESSION's shell and release its native handle.
 The recorded executions stay readable, and closing SESSION again does
-nothing."
+nothing.  Any active or queued async executions become cancelled and
+receive their callbacks."
   (when-let* ((handle (brush-session-handle session)))
-    (brush-core-session-close handle)
+    (when (brush-session-current session)
+      (ignore-errors (brush-core-session-cancel handle)))
+    (ignore-errors (brush-core-session-close handle))
     (setf (brush-session-handle session) nil))
+  (brush--cancel-pending session)
+  (brush--stop-timer session)
   nil)
+
+(defun brush-session-cancel (session)
+  "Cancel SESSION's active async execution and queued executions.
+Queued executions become `cancelled' immediately and receive their
+callbacks; the active execution becomes `cancelled' when its worker
+reports the cancellation."
+  (unless (brush-session-handle session)
+    (user-error "Brush session is closed"))
+  (let ((active (brush-session-current session))
+        (queued (brush-session-queue session)))
+    (when active
+      (ignore-errors
+        (brush-core-session-cancel (brush-session-handle session))))
+    (setf (brush-session-queue session) nil)
+    (dolist (job queued)
+      (brush--mark-cancelled (brush-job-execution job)))
+    (unless active
+      (brush--stop-timer session))
+    (dolist (job queued)
+      (brush--call-callback job))
+    (and (or active (consp queued)) t)))
 
 (defun brush-session-run (session command)
   "In SESSION, run shell source COMMAND and return its `brush-execution'.
 The execution is appended to SESSION's history even when the command
-fails with a non-zero status."
+fails with a non-zero status.  Signal `user-error' when SESSION has
+an active or queued async execution."
   (let ((handle (brush-session-handle session)))
     (unless handle
       (user-error "Brush session is closed"))
-    (pcase-let ((`(,stdout ,stderr ,status ,exited)
-                 (brush-core-session-run handle command)))
-      (let ((execution (make-brush-execution
-                        :command command
-                        :stdout stdout
-                        :stderr stderr
-                        :status status)))
+    (when (brush-session-busy-p session)
+      (user-error "Brush session is busy"))
+    (let ((execution (make-brush-execution
+                      :command command
+                      :id (brush--next-id session)
+                      :state 'running
+                      :started (float-time))))
+      (pcase-let ((`(,stdout ,stderr ,status ,exited)
+                   (brush-core-session-run handle command)))
+        (setf (brush-execution-stdout execution) stdout
+              (brush-execution-stderr execution) stderr
+              (brush-execution-status execution) status
+              (brush-execution-state execution) 'done
+              (brush-execution-finished execution) (float-time))
         (setf (brush-session-executions-reversed session)
               (cons execution (brush-session-executions-reversed session)))
-        (when exited
-          (setf (brush-session-handle session) nil))
+        (if exited
+            (setf (brush-session-handle session) nil)
+          (brush--update-cwd session handle))
         execution))))
+
+(defun brush-session-run-async (session command callback)
+  "In SESSION, run COMMAND asynchronously and call CALLBACK with the execution.
+The returned `brush-execution' is appended to SESSION immediately with
+state `queued'.  Commands run one at a time in FIFO order.  CALLBACK
+runs once on the Emacs main thread with that same execution when it
+finishes, is cancelled, or fails to start."
+  (unless (brush-session-handle session)
+    (user-error "Brush session is closed"))
+  (let* ((execution (make-brush-execution
+                     :command command
+                     :id (brush--next-id session)
+                     :state 'queued))
+         (job (make-brush-job :execution execution :callback callback)))
+    (setf (brush-session-executions-reversed session)
+          (cons execution (brush-session-executions-reversed session)))
+    (setf (brush-session-queue session)
+          (append (brush-session-queue session) (list job)))
+    (brush--start-next session)
+    execution))
 
 (provide 'brush)
 ;;; brush.el ends here

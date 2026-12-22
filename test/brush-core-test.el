@@ -15,7 +15,28 @@
 
 (declare-function brush-core-session-start "ext:brush-core" ())
 (declare-function brush-core-session-run "ext:brush-core" (session command))
+(declare-function brush-core-session-run-async "ext:brush-core" (session command))
+(declare-function brush-core-session-poll "ext:brush-core" (session))
+(declare-function brush-core-session-cancel "ext:brush-core" (session))
+(declare-function brush-core-session-cwd "ext:brush-core" (session))
 (declare-function brush-core-session-close "ext:brush-core" (session))
+
+(defun brush-core-test--poll (session)
+  "Poll SESSION's async run until it answers, or return nil on timeout."
+  (let ((deadline (+ (float-time) 5))
+        result)
+    (while (and (null result) (< (float-time) deadline))
+      (sleep-for 0.02)
+      (setq result (brush-core-session-poll session)))
+    result))
+
+(defun brush-core-test--wait (predicate &optional timeout)
+  "Wait until PREDICATE holds, or TIMEOUT seconds pass."
+  (let ((deadline (+ (float-time) (or timeout 5))))
+    (while (and (not (funcall predicate))
+                (< (float-time) deadline))
+      (sleep-for 0.02))
+    (funcall predicate)))
 
 (ert-deftest brush-core-test-session ()
   "Start a raw session, run a command and close it."
@@ -41,6 +62,100 @@
   (let ((session (brush-core-session-start)))
     (brush-core-session-close session)
     (should-error (brush-core-session-run session "echo hello"))))
+
+(ert-deftest brush-core-test-async-run-and-cwd ()
+  "Async runs return output and keep the working directory."
+  (let ((session (brush-core-session-start))
+        (directory (make-temp-file "brush-core-cwd-" t)))
+    (unwind-protect
+        (progn
+          (should-not (brush-core-session-run-async session "echo async"))
+          (should (equal (brush-core-test--poll session)
+                         '("async\n" "" 0 nil)))
+          (brush-core-session-run-async
+           session (format "cd %s" directory))
+          (let ((result (brush-core-test--poll session)))
+            (should (consp result))
+            (should (string-suffix-p (file-truename directory)
+                                     (brush-core-session-cwd session))))
+          (should (equal (nth 0 (brush-core-session-run session "echo sync"))
+                         "sync\n")))
+      (brush-core-session-close session)
+      (delete-directory directory t))))
+
+(ert-deftest brush-core-test-async-busy-and-cancel ()
+  "A busy async session rejects calls and cancels cleanly."
+  (let ((session (brush-core-session-start)))
+    (unwind-protect
+        (progn
+          (should-not (brush-core-session-run-async session "sleep 5"))
+          (should-error (brush-core-session-run session "echo no"))
+          (should-error (brush-core-session-run-async session "echo no"))
+          (should (brush-core-session-cancel session))
+          (should-not (brush-core-session-cancel session))
+          (should (eq (brush-core-test--poll session) 'cancelled))
+          (should-not (brush-core-session-cancel session))
+          (should (equal (nth 0 (brush-core-session-run session "echo ok"))
+                         "ok\n")))
+      (brush-core-session-close session))))
+
+(ert-deftest brush-core-test-async-exit-and-close ()
+  "Async exit closes the session, and close interrupts a long run."
+  (let ((session (brush-core-session-start)))
+    (brush-core-session-run-async session "exit 3")
+    (should (equal (brush-core-test--poll session) '("" "" 3 t)))
+    (should-error (brush-core-session-run session "echo no")))
+  (let ((session (brush-core-session-start))
+        (start (float-time)))
+    (brush-core-session-run-async session "sleep 30")
+    (brush-core-session-close session)
+    (should (< (- (float-time) start) 2.0))))
+
+(ert-deftest brush-core-test-cancel-and-close-kill-process-tree ()
+  "Cancellation and close signal the process group of the running command."
+  (let* ((directory (make-temp-file "brush-core-tree-" t))
+         (pid-file (expand-file-name "pid" directory))
+         (command (format "sh -c 'sleep 30 & echo $! > %s; wait'"
+                          pid-file))
+         (session (brush-core-session-start)))
+    (unwind-protect
+        (progn
+          (brush-core-session-run-async session command)
+          (should (brush-core-test--wait
+                   (lambda () (file-exists-p pid-file))))
+          (let ((pid (with-temp-buffer
+                       (insert-file-contents pid-file)
+                       (string-to-number (string-trim (buffer-string))))))
+            (should (> pid 0))
+            (should (file-directory-p (format "/proc/%d" pid)))
+            (should (brush-core-session-cancel session))
+            (should (eq (brush-core-test--poll session) 'cancelled))
+            (should (brush-core-test--wait
+                     (lambda ()
+                       (not (file-directory-p (format "/proc/%d" pid))))))))
+      (brush-core-session-close session)
+      (delete-directory directory t)))
+  (let* ((directory (make-temp-file "brush-core-tree-" t))
+         (pid-file (expand-file-name "pid" directory))
+         (command (format "sh -c 'sleep 30 & echo $! > %s; wait'"
+                          pid-file))
+         (session (brush-core-session-start)))
+    (unwind-protect
+        (progn
+          (brush-core-session-run-async session command)
+          (should (brush-core-test--wait
+                   (lambda () (file-exists-p pid-file))))
+          (let ((pid (with-temp-buffer
+                       (insert-file-contents pid-file)
+                       (string-to-number (string-trim (buffer-string))))))
+            (should (> pid 0))
+            (should (file-directory-p (format "/proc/%d" pid)))
+            (brush-core-session-close session)
+            (should (brush-core-test--wait
+                     (lambda ()
+                       (not (file-directory-p (format "/proc/%d" pid))))))))
+      (brush-core-session-close session)
+      (delete-directory directory t))))
 
 (provide 'brush-core-test)
 ;;; brush-core-test.el ends here

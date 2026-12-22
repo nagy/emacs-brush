@@ -16,7 +16,15 @@ brush-builtins = "0.3"
 brush-core = "0.6"
 emacs = { version = "0.23", features = ["emacs-28"] }
 tempfile = "3"
-tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+tokio = { version = "1", features = [
+  "rt-multi-thread",
+  "macros",
+  "sync",
+  "time",
+] }
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31", features = ["process", "signal"] }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

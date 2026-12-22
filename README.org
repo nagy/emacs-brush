@@ -5,6 +5,7 @@
 Drive [[https://github.com/reubeno/brush][brush]] shell sessions from Emacs.
 The native module is written in Rust with [[https://github.com/ubolonton/emacs-module-rs][emacs-module-rs]] and ~brush-core~.
 ~brush-core~ is purely native code: put ~brush-core.so~ on ~load-path~, and ~brush.el~ exposes ~cl-defstruct~ types with ~map.el~ and ~seq.el~ methods.
+The optional ~brush-mode~ builds on [[https://github.com/nagy/emacs-list-mode][list-mode]].
 
 * Usage
 
@@ -24,12 +25,72 @@ The session keeps shell variables, functions and the working directory between r
 Each run returns a ~brush-execution~ map with keys ~command~, ~stdout~, ~stderr~ and ~status~.
 The session is a sequence of its executions, oldest first.
 Executions are read-only maps: ~map-put!~ and ~map-delete~ signal ~user-error~.
-
-~brush-session-close~ releases the native shell handle explicitly.
-The garbage collector also drops the handle, and closes the shell, when the Lisp session object is collected.
 An ~exit~ command closes the session after recording its execution.
 
+Run commands asynchronously on the session's worker thread:
+
+#+begin_src elisp
+(require 'brush)
+(let* ((session (brush-session-start))
+       (execution (brush-session-run-async
+                   session "echo hello"
+                   (lambda (execution)
+                     (message "status %d"
+                              (brush-execution-status execution))))))
+  (brush-session-run-async session "echo queued" #'ignore)
+  (brush-session-cwd session)
+  (brush-session-close session))
+#+end_src
+
+~brush-session-run-async~ appends a live ~brush-execution~ immediately with state ~queued~ or ~running~, returns it, and calls the callback once on the Emacs main thread with that same execution when it finishes.
+Commands run one at a time in FIFO order.
+A non-zero exit status is a normal completion, cancellation sets state ~cancelled~, and a launch failure sets state ~error~.
+~brush-session-run~ signals ~user-error~ while the session is busy.
+~brush-session-cancel~ cancels the active command and clears the queue; queued callbacks run immediately and the active callback runs when the worker reports the cancellation.
+~brush-session-busy-p~ reports active or queued work, and ~brush-session-cwd~ returns the shell's working directory.
+
+~brush-session-close~ releases the native shell handle explicitly.
+Any active or queued async executions become cancelled and receive their callbacks.
+The garbage collector also drops the handle, and closes the shell, when the Lisp session object is collected.
+
 The shell runs inside Emacs, so process-wide builtins (~exec~, ~suspend~, ~kill~, ~umask~, ~ulimit~, ~fg~ and ~bg~) are replaced by stubs that fail without touching the Emacs process.
+
+* Major mode
+
+~M-x brush~ starts a fresh session in a fresh buffer named from one global counter: ~*brush-1*~, ~*brush-2*~, and so on.
+~brush-mode~ derives from ~list-mode~ and shows each executed command as one expandable row of a tabulated list with ~Time~, ~Command~ and ~Status~ columns, oldest first and with no sorting.
+
+#+begin_src elisp
+(require 'brush-mode)
+(brush)
+#+end_src
+
+The table has an editable prompt at the end of the buffer, showing the shell's working directory and ~$ ~.
+Point on the prompt edits normally; point in the table uses the ~list-mode~ keys.
+~RET~ submits the prompt command, clears the input for the next command and keeps running commands in a FIFO queue.
+~M-p~ and ~M-n~ navigate the session's command history.
+~C-c C-c~ cancels the active command and clears the queue.
+~TAB~ toggles output, ~RET~ on an execution row recalls its command into the prompt without executing it, and ~d~ shows the command, full output and status in the detail buffer.
+
+Completed rows expand automatically into child rows for stdout and stderr.
+Each child row shows the stream tag in the first column and one output line in the second column.
+Output cleanup strips ANSI escapes and control characters, processes carriage returns as overwrites and expands tabs.
+~brush-output-line-limit~, default 1000, caps the child rows per stream and adds a summary child row; the detail buffer keeps the full output.
+
+The ~exit~ command records its row, cancels queued commands, keeps the table and turns the prompt read-only as ended.
+Killing the buffer closes the session and cancels active and queued commands, invoking pending callbacks.
+Reopening a new ~M-x brush~ starts another session and advances the counter.
+
+* Evil layer
+
+~brush-evil.el~ is optional, and the package does not depend on evil.
+When evil loads, ~brush-evil-auto-setup~ loads the layer and enables ~brush-evil-mode~ unless ~brush-evil-auto-enable~ is nil.
+The layer enters the insert state at the prompt and the normal state in the table, mirrors the table bindings of ~list-mode-evil~, and turns ~list-mode-evil-mode~ off in brush buffers.
+
+#+begin_src elisp
+(require 'brush-evil)
+(brush-evil-mode 1)
+#+end_src
 
 * Module
 

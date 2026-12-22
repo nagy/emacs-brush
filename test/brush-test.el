@@ -14,6 +14,14 @@
 (require 'ert)
 (require 'brush)
 
+(defun brush-test--wait (predicate &optional timeout)
+  "Wait until PREDICATE holds, or TIMEOUT seconds pass."
+  (let ((deadline (+ (float-time) (or timeout 5))))
+    (while (and (not (funcall predicate))
+                (< (float-time) deadline))
+      (sleep-for 0.02))
+    (funcall predicate)))
+
 (ert-deftest brush-test-session-run-and-history ()
   "Run commands in one session, keep state and record executions in order."
   (let ((session (brush-session-start)))
@@ -153,6 +161,146 @@
     (should-error (brush-session-run session "echo hi") :type 'user-error)
     (should-not (brush-session-close session))
     (should (= (seq-length session) 1))))
+
+(ert-deftest brush-test-async-queue-and-callbacks ()
+  "Async commands run FIFO and call their callbacks in order."
+  (let ((session (brush-session-start))
+        (events nil))
+    (unwind-protect
+        (let* ((first (brush-session-run-async
+                       session "echo one"
+                       (lambda (execution)
+                         (setq events (append events (list execution))))))
+               (second (brush-session-run-async
+                        session "echo two"
+                        (lambda (execution)
+                          (setq events (append events (list execution)))))))
+          (should (eq (brush-execution-state first) 'running))
+          (should (eq (brush-execution-state second) 'queued))
+          (should (= (seq-length session) 2))
+          (should (brush-session-busy-p session))
+          (should-error (brush-session-run session "echo no") :type 'user-error)
+          (should (brush-test--wait
+                   (lambda () (not (brush-session-busy-p session)))))
+          (should-not (brush-session-busy-p session))
+          (should (eq (brush-execution-state first) 'done))
+          (should (eq (brush-execution-state second) 'done))
+          (should (equal (brush-execution-stdout first) "one\n"))
+          (should (equal (brush-execution-stdout second) "two\n"))
+          (should (= (length events) 2))
+          (should (eq (nth 0 events) first))
+          (should (eq (nth 1 events) second))
+          (should (equal (brush-execution-stdout
+                          (brush-session-run session "echo sync"))
+                         "sync\n")))
+      (brush-session-close session))))
+
+(ert-deftest brush-test-async-cancel-and-close ()
+  "Cancelling drops the active command, clears the queue and keeps the shell."
+  (let ((session (brush-session-start))
+        (events nil))
+    (unwind-protect
+        (let ((running (brush-session-run-async
+                        session "sleep 5"
+                        (lambda (execution)
+                          (push (cons 'running execution) events))))
+              (queued (brush-session-run-async
+                       session "echo no"
+                       (lambda (execution)
+                         (push (cons 'queued execution) events)))))
+          (should (brush-session-cancel session))
+          (should (eq (brush-execution-state queued) 'cancelled))
+          (should (brush-test--wait
+                   (lambda () (not (brush-session-busy-p session)))))
+          (should (eq (brush-execution-state running) 'cancelled))
+          (should (= (length events) 2))
+          (should-not (brush-session-cancel session))
+          (should (equal (brush-execution-stdout
+                          (brush-session-run session "echo ok"))
+                         "ok\n")))
+      (brush-session-close session)))
+  (let* ((session (brush-session-start))
+         (events nil)
+         (running (brush-session-run-async
+                   session "sleep 5"
+                   (lambda (execution)
+                     (push (cons 'running execution) events))))
+         (queued (brush-session-run-async
+                  session "echo no"
+                  (lambda (execution)
+                    (push (cons 'queued execution) events))))
+         (start (float-time)))
+    (should-not (brush-session-close session))
+    (should (< (- (float-time) start) 2.0))
+    (should (eq (brush-execution-state running) 'cancelled))
+    (should (eq (brush-execution-state queued) 'cancelled))
+    (should (= (length events) 2))
+    (should-not (brush-session-busy-p session))))
+
+(ert-deftest brush-test-async-exit-cancels-queue ()
+  "An async exit records its status and cancels queued commands."
+  (let ((session (brush-session-start))
+        (events nil))
+    (unwind-protect
+        (let ((first (brush-session-run-async
+                      session "echo first"
+                      (lambda (execution) (push execution events))))
+              (exit (brush-session-run-async
+                     session "exit 5"
+                     (lambda (execution) (push execution events))))
+              (never (brush-session-run-async
+                      session "echo never"
+                      (lambda (execution) (push execution events)))))
+          (should (brush-test--wait
+                   (lambda () (not (brush-session-busy-p session)))))
+          (should-not (brush-session-handle session))
+          (should (eq (brush-execution-state first) 'done))
+          (should (eq (brush-execution-state exit) 'done))
+          (should (= (brush-execution-status exit) 5))
+          (should (eq (brush-execution-state never) 'cancelled))
+          (should (= (length events) 3)))
+      (brush-session-close session))))
+
+(ert-deftest brush-test-cancel-updates-cwd ()
+  "Cancelling refreshes the session working directory."
+  (let* ((session (brush-session-start))
+         (directory (make-temp-file "brush-test-cancel-cwd-" t))
+         (marker (expand-file-name "started" directory))
+         (done nil))
+    (unwind-protect
+        (progn
+          (brush-session-run-async
+           session
+           (format "cd %s && touch %s && sleep 5" directory marker)
+           (lambda (execution) (setq done execution)))
+          (should (brush-test--wait (lambda () (file-exists-p marker))))
+          (should (brush-session-cancel session))
+          (should (brush-test--wait (lambda () done)))
+          (should (eq (brush-execution-state done) 'cancelled))
+          (should (string-suffix-p (file-truename directory)
+                                   (brush-session-cwd session))))
+      (brush-session-close session)
+      (delete-directory directory t))))
+
+(ert-deftest brush-test-cwd-follows-commands ()
+  "The session working directory follows sync and async cd commands."
+  (let ((session (brush-session-start))
+        (directory (make-temp-file "brush-test-cwd-" t))
+        (done nil))
+    (unwind-protect
+        (progn
+          (should (stringp (brush-session-cwd session)))
+          (brush-session-run session (format "cd %s" directory))
+          (should (string-suffix-p (file-truename directory)
+                                   (brush-session-cwd session)))
+          (brush-session-run-async
+           session "cd /"
+           (lambda (execution) (setq done execution)))
+          (should (brush-test--wait (lambda () done)))
+          (should (eq (brush-execution-state done) 'done))
+          (should (string-suffix-p "/" (brush-session-cwd session))))
+      (brush-session-close session)
+      (delete-directory directory t))))
 
 (provide 'brush-test)
 ;;; brush-test.el ends here

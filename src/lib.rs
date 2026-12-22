@@ -1,17 +1,20 @@
 //! Emacs dynamic module driving a persistent brush shell session.
 //!
 //! The Elisp package `brush.el` owns the public structs and wraps these
-//! functions as `brush-session-start`, `brush-session-run` and
-//! `brush-session-close`.  Each session holds one `brush_core::Shell` behind
-//! an opaque user pointer, so variables, functions and the working directory
-//! persist between executions.
+//! functions as `brush-session-start`, `brush-session-run`,
+//! `brush-session-run-async` and `brush-session-close`.  Each session holds
+//! one `brush_core::Shell` behind an opaque user pointer, so variables,
+//! functions and the working directory persist between executions.
 //!
 //! `#[defun(user_ptr)]` boxes the handle and installs an Emacs GC finalizer;
 //! when the user pointer is collected, dropping the box closes the shell.
 
 #![deny(unsafe_code)]
 
-use std::{io::Write as _, sync::Arc};
+use std::{
+    io::Write as _,
+    sync::{Arc, Mutex},
+};
 
 use brush_builtins::BuiltinSet;
 use brush_core::{
@@ -19,10 +22,77 @@ use brush_core::{
     builtins::{
         Builtin, ContentOptions, ContentType, Invocation, ParseArgs, Registration, UsageError,
     },
-    extensions::DefaultShellExtensions,
+    extensions::{
+        DefaultErrorFormatter, DefaultProcessLauncher, DefaultTaskSpawner, ProcessLauncher,
+        ShellExtensionsImpl,
+    },
     openfiles::{OpenFile, OpenFiles},
+    processes::{ChildProcess, LaunchRequest, ProcessGroup},
 };
 use emacs::{Env, IntoLisp as _, Result, Value, defun};
+use tokio::sync::oneshot;
+
+#[derive(Clone, Default)]
+struct ProcessGroupLauncher {
+    groups: Arc<Mutex<Vec<i32>>>,
+}
+
+impl ProcessGroupLauncher {
+    const fn new(groups: Arc<Mutex<Vec<i32>>>) -> Self {
+        Self { groups }
+    }
+}
+
+impl ProcessLauncher for ProcessGroupLauncher {
+    fn spawn(&self, mut request: LaunchRequest) -> std::io::Result<ChildProcess> {
+        if matches!(request.process_group, ProcessGroup::Inherit) {
+            request.process_group = ProcessGroup::New {
+                take_foreground: false,
+            };
+        }
+        let child = DefaultProcessLauncher.spawn(request)?;
+        if let Some(pgid) = child.pgid()
+            && let Ok(mut groups) = self.groups.lock()
+            && !groups.contains(&pgid)
+        {
+            groups.push(pgid);
+        }
+        Ok(child)
+    }
+
+    fn exec(&self, request: LaunchRequest) -> std::io::Error {
+        DefaultProcessLauncher.exec(request)
+    }
+}
+
+type BrushExtensions =
+    ShellExtensionsImpl<DefaultErrorFormatter, ProcessGroupLauncher, DefaultTaskSpawner>;
+type BrushShell = Shell<BrushExtensions>;
+
+fn clear_groups(groups: &Arc<Mutex<Vec<i32>>>) {
+    if let Ok(mut groups) = groups.lock() {
+        groups.clear();
+    }
+}
+
+#[cfg(unix)]
+fn kill_groups(groups: &Arc<Mutex<Vec<i32>>>) {
+    if let Ok(mut groups) = groups.lock() {
+        for pgid in groups.drain(..) {
+            if pgid > 0 {
+                let _ = nix::sys::signal::killpg(
+                    nix::unistd::Pid::from_raw(pgid),
+                    nix::sys::signal::Signal::SIGKILL,
+                );
+            }
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn kill_groups(groups: &Arc<Mutex<Vec<i32>>>) {
+    clear_groups(groups);
+}
 
 emacs::plugin_is_GPL_compatible!();
 
@@ -36,9 +106,28 @@ fn init(_: &Env) -> Result<()> {
     Ok(())
 }
 
+type CommandOutput = (Vec<u8>, Vec<u8>, u8, bool);
+
+struct AsyncJob {
+    cancel: Option<oneshot::Sender<()>>,
+    outcome: Arc<Mutex<Option<JobOutcome>>>,
+}
+
+enum JobOutcome {
+    Done {
+        shell: BrushShell,
+        result: std::result::Result<CommandOutput, String>,
+    },
+    Cancelled {
+        shell: BrushShell,
+    },
+}
+
 struct ActiveSession {
-    shell: Shell,
+    shell: Option<BrushShell>,
     runtime: tokio::runtime::Runtime,
+    job: Option<AsyncJob>,
+    groups: Arc<Mutex<Vec<i32>>>,
 }
 
 struct SessionHandle {
@@ -83,25 +172,29 @@ impl<SE: brush_core::ShellExtensions> Builtin<SE> for BlockedBuiltin {
     }
 }
 
-async fn build_shell() -> std::result::Result<Shell, brush_core::Error> {
-    let mut builtins =
-        brush_builtins::default_builtins::<DefaultShellExtensions>(BuiltinSet::BashMode);
+async fn build_shell() -> std::result::Result<(BrushShell, Arc<Mutex<Vec<i32>>>), brush_core::Error>
+{
+    let groups = Arc::new(Mutex::new(Vec::new()));
+    let launcher = ProcessGroupLauncher::new(Arc::clone(&groups));
+    let mut builtins = brush_builtins::default_builtins::<BrushExtensions>(BuiltinSet::BashMode);
     for name in BLOCKED_BUILTINS {
         builtins.insert((*name).to_owned(), Registration::of::<BlockedBuiltin>());
     }
-    Shell::builder()
+    let shell = Shell::builder_with_extensions::<BrushExtensions>()
         .builtins(builtins)
+        .process_launcher(launcher)
         .kill_external_commands_on_drop(true)
         .profile(ProfileLoadBehavior::Skip)
         .rc(RcLoadBehavior::Skip)
         .build()
-        .await
+        .await?;
+    Ok((shell, groups))
 }
 
 async fn run_command(
-    shell: &mut Shell,
+    shell: &mut BrushShell,
     command: String,
-) -> std::result::Result<(Vec<u8>, Vec<u8>, u8, bool), brush_core::Error> {
+) -> std::result::Result<CommandOutput, brush_core::Error> {
     // Regular files avoid the pipe EOF hang when a background job keeps a
     // descriptor open past the end of the foreground command.
     let stdout_file = tempfile::NamedTempFile::new()?;
@@ -127,6 +220,43 @@ async fn run_command(
     Ok((stdout, stderr, u8::from(result.exit_code), result.is_exit()))
 }
 
+async fn run_job(
+    mut shell: BrushShell,
+    command: String,
+    cancel: oneshot::Receiver<()>,
+    outcome: Arc<Mutex<Option<JobOutcome>>>,
+    groups: Arc<Mutex<Vec<i32>>>,
+) {
+    enum RunResult {
+        Finished(std::result::Result<CommandOutput, String>),
+        Cancelled,
+    }
+
+    let result = {
+        let future = run_command(&mut shell, command);
+        tokio::pin!(future);
+        tokio::select! {
+            result = &mut future => RunResult::Finished(
+                result.map_err(|err| format!("brush execution failed: {err}")),
+            ),
+            _ = cancel => RunResult::Cancelled,
+        }
+    };
+    let outcome_value = match result {
+        RunResult::Finished(result) => {
+            clear_groups(&groups);
+            JobOutcome::Done { shell, result }
+        }
+        RunResult::Cancelled => {
+            kill_groups(&groups);
+            JobOutcome::Cancelled { shell }
+        }
+    };
+    if let Ok(mut slot) = outcome.lock() {
+        *slot = Some(outcome_value);
+    }
+}
+
 /// Start a clean non-interactive shell session and return its handle.
 #[defun(user_ptr)]
 fn session_start() -> Result<SessionHandle> {
@@ -136,11 +266,16 @@ fn session_start() -> Result<SessionHandle> {
         .enable_all()
         .build()
         .map_err(|err| emacs::Error::msg(format!("failed to start tokio runtime: {err}")))?;
-    let shell = runtime
+    let (shell, groups) = runtime
         .block_on(build_shell())
         .map_err(|err| emacs::Error::msg(format!("failed to start brush shell: {err}")))?;
     Ok(SessionHandle {
-        session: Some(ActiveSession { shell, runtime }),
+        session: Some(ActiveSession {
+            shell: Some(shell),
+            runtime,
+            job: None,
+            groups,
+        }),
     })
 }
 
@@ -155,13 +290,31 @@ fn session_run<'e>(
     command: String,
 ) -> Result<Value<'e>> {
     let (stdout, stderr, status, exited) = {
-        let ActiveSession { shell, runtime } = session
+        let active = session
             .session
             .as_mut()
             .ok_or_else(|| emacs::Error::msg("brush session is closed"))?;
-        runtime
+        if active.job.is_some() {
+            return Err(emacs::Error::msg("brush session is busy"));
+        }
+        let ActiveSession {
+            shell: shell_slot,
+            runtime,
+            job: _,
+            groups,
+        } = active;
+        let shell = shell_slot
+            .as_mut()
+            .ok_or_else(|| emacs::Error::msg("brush session is busy"))?;
+        clear_groups(groups);
+        let result = runtime
             .block_on(run_command(shell, command))
-            .map_err(|err| emacs::Error::msg(format!("brush execution failed: {err}")))?
+            .map_err(|err| emacs::Error::msg(format!("brush execution failed: {err}")))?;
+        if result.3 {
+            *shell_slot = None;
+        }
+        clear_groups(groups);
+        result
     };
     if exited {
         session.session = None;
@@ -175,12 +328,143 @@ fn session_run<'e>(
     env.list(&values)
 }
 
+/// Start running COMMAND on SESSION's worker runtime and return nil.
+///
+/// Use `session_poll` to collect the answer, and `session_cancel` to
+/// interrupt the run.  A session runs one command at a time.
+#[defun]
+fn session_run_async(session: &mut SessionHandle, command: String) -> Result<()> {
+    let active = session
+        .session
+        .as_mut()
+        .ok_or_else(|| emacs::Error::msg("brush session is closed"))?;
+    if active.job.is_some() {
+        return Err(emacs::Error::msg("brush session is busy"));
+    }
+    let shell = active
+        .shell
+        .take()
+        .ok_or_else(|| emacs::Error::msg("brush session is busy"))?;
+    let groups = Arc::clone(&active.groups);
+    clear_groups(&groups);
+    let outcome = Arc::new(Mutex::new(None));
+    let task_outcome = Arc::clone(&outcome);
+    let (cancel, cancel_rx) = oneshot::channel();
+    active
+        .runtime
+        .spawn(run_job(shell, command, cancel_rx, task_outcome, groups));
+    active.job = Some(AsyncJob {
+        cancel: Some(cancel),
+        outcome,
+    });
+    Ok(())
+}
+
+/// Collect the answer of an async run on SESSION, or nil while it runs.
+///
+/// The answer is the list (STDOUT STDERR STATUS EXITED) on completion,
+/// or the symbol `cancelled` when the run was interrupted.
+#[defun]
+fn session_poll<'e>(env: &'e Env, session: &mut SessionHandle) -> Result<Value<'e>> {
+    let outcome = {
+        let active = session
+            .session
+            .as_mut()
+            .ok_or_else(|| emacs::Error::msg("brush session is closed"))?;
+        let job = active
+            .job
+            .as_ref()
+            .ok_or_else(|| emacs::Error::msg("no async brush execution is running"))?;
+        let taken = job
+            .outcome
+            .lock()
+            .map_err(|_| emacs::Error::msg("brush async outcome lock is poisoned"))?
+            .take();
+        match taken {
+            Some(outcome) => outcome,
+            None => return ().into_lisp(env),
+        }
+    };
+    match outcome {
+        JobOutcome::Cancelled { shell } => {
+            if let Some(active) = session.session.as_mut() {
+                active.shell = Some(shell);
+                active.job = None;
+            }
+            Ok(env.intern("cancelled")?)
+        }
+        JobOutcome::Done { shell, result } => {
+            let exited = result.as_ref().is_ok_and(|(_, _, _, exited)| *exited);
+            if let Some(active) = session.session.as_mut() {
+                if exited {
+                    active.shell = None;
+                } else {
+                    active.shell = Some(shell);
+                }
+                active.job = None;
+            }
+            if exited {
+                session.session = None;
+            }
+            let (stdout, stderr, status, _) = result.map_err(emacs::Error::msg)?;
+            let values = vec![
+                stdout.into_lisp(env)?,
+                stderr.into_lisp(env)?,
+                i64::from(status).into_lisp(env)?,
+                exited.into_lisp(env)?,
+            ];
+            env.list(&values)
+        }
+    }
+}
+
+/// Ask SESSION's running async execution to cancel.
+///
+/// Return non-nil when a running execution received the request, and
+/// nil when the session has no async execution to cancel.
+#[defun]
+fn session_cancel(session: &mut SessionHandle) -> Result<bool> {
+    let active = session
+        .session
+        .as_mut()
+        .ok_or_else(|| emacs::Error::msg("brush session is closed"))?;
+    let Some(job) = active.job.as_mut() else {
+        return Ok(false);
+    };
+    let Some(cancel) = job.cancel.take() else {
+        return Ok(false);
+    };
+    Ok(cancel.send(()).is_ok())
+}
+
+/// Return SESSION's current working directory.
+#[defun]
+fn session_cwd(session: &mut SessionHandle) -> Result<String> {
+    let active = session
+        .session
+        .as_ref()
+        .ok_or_else(|| emacs::Error::msg("brush session is closed"))?;
+    let shell = active
+        .shell
+        .as_ref()
+        .ok_or_else(|| emacs::Error::msg("brush session is busy"))?;
+    Ok(shell.working_dir().to_string_lossy().into_owned())
+}
+
 /// Close SESSION's shell and release its native handle.
 ///
 /// Called by `brush-session-close`; the GC finalizer drops the handle the
 /// same way if the Elisp side is collected without an explicit close.
 #[defun]
 fn session_close(session: &mut SessionHandle) -> Result<()> {
+    if let Some(active) = session.session.as_mut() {
+        if let Some(job) = active.job.as_mut()
+            && let Some(cancel) = job.cancel.take()
+        {
+            let _ = cancel.send(());
+        }
+        kill_groups(&active.groups);
+    }
     session.session = None;
     Ok(())
 }

@@ -12,6 +12,10 @@
     # House Rust and Emacs build parts: crane wiring, the melpaBuild/ERT/lint
     # harness and the formatter settings live there.
     common.url = "github:nagy/common";
+    emacs-list-mode = {
+      url = "github:nagy/emacs-list-mode";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs =
@@ -20,6 +24,7 @@
       crane,
       common,
       treefmt-nix,
+      emacs-list-mode,
       ...
     }:
     flake-parts.lib.mkFlake { inherit inputs; } {
@@ -68,9 +73,40 @@
             enable = true;
             src = ./.;
             name = "brush";
-            packageRequires = [ config.packages.brush-module ];
+            packageRequires = [
+              config.packages.brush-module
+              emacs-list-mode.packages.${pkgs.stdenv.hostPlatform.system}.default
+            ];
+            # brush-evil.el requires evil and its suite runs with it, but the
+            # installed package does not depend on evil.
+            buildRequires = [ pkgs.emacsPackages.evil ];
             checkInputs = [ pkgs.coreutils ];
             tests.byteCompile = true;
+            # package-lint reads an online ELPA, which knows no list-mode
+            # entry, so stub the package that the flake input supplies.
+            lint.extraEval = [
+              ''
+                (advice-add 'package-initialize :after
+                            (lambda ()
+                              (require 'lisp-mnt)
+                              (let* ((header
+                                      (with-temp-buffer
+                                        (insert-file-contents "brush.el")
+                                        (lm-header "package-requires")))
+                                     (version
+                                      (version-to-list
+                                       (cadr (assq 'list-mode
+                                                   (read header))))))
+                                (setq package-archive-contents
+                                      (cons (cons 'list-mode
+                                                  (list (package-desc-create
+                                                         :name 'list-mode
+                                                         :version version
+                                                         :summary "Tables"
+                                                         :kind 'tar)))
+                                            package-archive-contents)))))
+              ''
+            ];
           };
 
           packages.default = config.packages.brush;

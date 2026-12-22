@@ -256,6 +256,7 @@ dependencies = [
  "brush-builtins",
  "brush-core",
  "emacs",
+ "nix 0.31.4",
  "tempfile",
  "tokio",
 ]
