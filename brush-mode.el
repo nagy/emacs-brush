@@ -224,6 +224,9 @@ parent face."
 (defvar-local brush-mode--updating-prompt nil
   "Non-nil while brush replaces the prompt text itself.")
 
+(defvar-local brush-mode--prompt-window-points nil
+  "Prompt input offsets of non-selected windows at the last capture.")
+
 (defun brush--execution-time (execution)
   "Return the printed start time of EXECUTION."
   (let ((started (brush-execution-started execution)))
@@ -410,7 +413,7 @@ parent face."
   (brush-prompt-local-mode (if (brush-mode--in-prompt-p) 1 -1)))
 
 (defun brush-mode--capture-prompt-state ()
-  "Record the prompt draft and point position from the buffer."
+  "Record the prompt draft, point position and window points."
   (when-let* ((start (brush-mode--prompt-start)))
     (let ((live brush-mode--prompt-live)
           (point (point)))
@@ -421,7 +424,39 @@ parent face."
                       (buffer-substring-no-properties input-start (point-max)))
           (when brush-mode--prompt-active
             (setq-local brush-mode--prompt-offset
-                        (max 0 (- point input-start)))))))))
+                        (max 0 (- point input-start))))))
+      (setq-local brush-mode--prompt-window-points
+                  (brush-mode--window-prompt-points)))))
+
+(defun brush-mode--window-prompt-points ()
+  "Return the prompt input offsets of non-selected windows showing this buffer."
+  (when (and brush-mode--prompt-live
+             (brush-mode--prompt-start))
+    (let ((start (brush-mode--prompt-start))
+          (input-start (brush-mode--prompt-input-start))
+          (selected (selected-window))
+          records)
+      (dolist (window (get-buffer-window-list (current-buffer) nil t))
+        (unless (eq window selected)
+          (let ((point (window-point window)))
+            (when (>= point start)
+              (push (cons window (max 0 (- point input-start))) records)))))
+      (nreverse records))))
+
+(defun brush-mode--restore-window-prompt-points (input-start)
+  "Restore window points from `brush-mode--prompt-window-points'.
+INPUT-START is the new start of the prompt input, or nil when the
+prompt is no longer editable."
+  (dolist (record brush-mode--prompt-window-points)
+    (let ((window (car record))
+          (offset (cdr record)))
+      (when (and (window-live-p window)
+                 (eq (window-buffer window) (current-buffer))
+                 (not (eq window (selected-window))))
+        (set-window-point window
+                          (if input-start
+                              (min (point-max) (+ input-start offset))
+                            (point-max)))))))
 
 (defun brush-mode--render-prompt ()
   "Insert the prompt at the end of the rendered table."
@@ -452,7 +487,8 @@ parent face."
               (put-text-property (1- start) start 'rear-nonsticky t))
             (if was-active
                 (goto-char (min (point-max) (+ input-start offset)))
-              (goto-char saved-point)))
+              (goto-char saved-point))
+            (brush-mode--restore-window-prompt-points input-start))
         (goto-char start)
         (insert (propertize "[session ended]"
                             'read-only t
@@ -467,7 +503,8 @@ parent face."
           (put-text-property (1- start) start 'rear-nonsticky t))
         (if was-active
             (goto-char (point-max))
-          (goto-char saved-point))))))
+          (goto-char saved-point))
+        (brush-mode--restore-window-prompt-points nil)))))
 
 (defun brush-mode--refresh ()
   "Render the current session rows and prompt again."
@@ -493,6 +530,8 @@ parent face."
     (setq-local brush-mode--draft text
                 brush-mode--prompt-active t
                 brush-mode--prompt-offset (length text))
+    (setq-local brush-mode--prompt-window-points
+                (brush-mode--window-prompt-points))
     (brush-mode--update-prompt-map)))
 
 (defun brush-mode--recall-command (command)
@@ -680,6 +719,7 @@ keymaps.
   (setq-local brush-mode--prompt-offset 0)
   (setq-local brush-mode--closing nil)
   (setq-local brush-mode--updating-prompt nil)
+  (setq-local brush-mode--prompt-window-points nil)
   ;; The parent hook runs after the body, so the brush hook disables
   ;; `list-mode-evil-mode' after it and the optional brush-evil layer
   ;; installs its own bindings.

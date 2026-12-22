@@ -142,6 +142,46 @@
     (should (brush-mode--in-prompt-p))
     (should (eobp))))
 
+(ert-deftest brush-mode-refresh-preserves-window-prompt-point ()
+  "A refresh keeps the prompt point of a window that is not selected."
+  (let ((list-mode-evil-auto-enable nil)
+        (brush-evil-auto-enable nil))
+    (save-window-excursion
+      (delete-other-windows)
+      (let* ((brush-buffer (generate-new-buffer "*brush-window-test*"))
+             (other-buffer (generate-new-buffer "*brush-window-other*"))
+             brush-window)
+        (unwind-protect
+            (progn
+              (switch-to-buffer brush-buffer)
+              (brush-mode)
+              (setq brush-window (selected-window))
+              (brush-mode-test--submit "sleep 0.05")
+              (brush-mode--set-prompt-input "echo draft")
+              (goto-char (+ (brush-mode--prompt-input-start) 5))
+              (let ((other-window (split-window-right)))
+                (set-window-buffer other-window other-buffer)
+                (select-window other-window))
+              (should (brush-mode-test--wait
+                       (lambda ()
+                         (with-current-buffer brush-buffer
+                           (not (brush-session-busy-p
+                                 brush-mode--session))))))
+              (with-current-buffer brush-buffer
+                (should (= (window-point brush-window)
+                           (+ (brush-mode--prompt-input-start) 5)))
+                (brush-mode--refresh)
+                (should (= (window-point brush-window)
+                           (+ (brush-mode--prompt-input-start) 5))))
+              (select-window brush-window)
+              (should (brush-mode--in-prompt-p))
+              (should (equal (brush-mode--prompt-input) "echo draft"))
+              (should (= (- (point) (brush-mode--prompt-input-start)) 5)))
+          (when (buffer-live-p brush-buffer)
+            (kill-buffer brush-buffer))
+          (when (buffer-live-p other-buffer)
+            (kill-buffer other-buffer)))))))
+
 (ert-deftest brush-mode-cleans-ansi-cr-tabs-and-controls ()
   "Output cleanup removes escapes, overwrites carriage returns and expands tabs."
   (let ((tab-width 8))
