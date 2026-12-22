@@ -75,6 +75,17 @@
     (should (equal (brush-mode--prompt-input) "ab"))
     (should-error (list-mode-set-sort "Command"))))
 
+(ert-deftest brush-mode-commands-declare-their-modes ()
+  "Brush buffer commands are annotated for `brush-mode'."
+  (dolist (command '(brush-submit
+                     brush-history-previous
+                     brush-history-next
+                     brush-cancel
+                     brush-prompt-self-insert))
+    (should (equal (command-modes command) '(brush-mode))))
+  (should-not (commandp 'brush-prompt-local-mode))
+  (should (commandp 'brush)))
+
 (ert-deftest brush-mode-submit-renders-row-and-output ()
   "Submitting a command clears the prompt and renders its output."
   (brush-mode-test--with-buffer

@@ -48,6 +48,11 @@
     (should (eq (key-binding (kbd "RET")) 'brush-submit))
     (should (eq (key-binding "a") 'brush-prompt-self-insert))))
 
+(ert-deftest brush-evil-commands-declare-their-modes ()
+  "The evil layer hides its internal mode and annotates its global mode."
+  (should-not (commandp 'brush-evil-local-mode))
+  (should (equal (command-modes 'brush-evil-mode) '(brush-mode))))
+
 (ert-deftest brush-evil-table-normal-state-keys ()
   "The normal state mirrors the table keys and adds brush cancel."
   (brush-evil-test--with-buffer

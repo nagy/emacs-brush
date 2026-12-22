@@ -493,6 +493,7 @@ limit."
 
 (defun brush-prompt-self-insert ()
   "Insert the typed character on the brush prompt line."
+  (declare (modes brush-mode))
   (interactive)
   (self-insert-command 1))
 
@@ -525,6 +526,7 @@ limit."
 
 (defun brush-submit ()
   "Submit the command on the prompt line."
+  (declare (modes brush-mode))
   (interactive)
   (unless (brush-mode--session-live-p)
     (user-error "Brush session is closed"))
@@ -543,6 +545,7 @@ limit."
 
 (defun brush-history-previous ()
   "Replace the prompt input with the previous submitted command."
+  (declare (modes brush-mode))
   (interactive)
   (unless (brush-mode--session-live-p)
     (user-error "Brush session is closed"))
@@ -560,6 +563,7 @@ limit."
 
 (defun brush-history-next ()
   "Replace the prompt input with the next newer history command."
+  (declare (modes brush-mode))
   (interactive)
   (unless (brush-mode--session-live-p)
     (user-error "Brush session is closed"))
@@ -575,6 +579,7 @@ limit."
 
 (defun brush-cancel ()
   "Cancel the running command and clear the queued commands."
+  (declare (modes brush-mode))
   (interactive)
   (unless (brush-mode--session-live-p)
     (user-error "Brush session is closed"))
@@ -609,6 +614,7 @@ limit."
   "Minor mode active while point is on the brush prompt line."
   :init-value nil
   :lighter nil
+  :interactive nil
   :group 'brush
   :keymap brush-prompt-map)
 

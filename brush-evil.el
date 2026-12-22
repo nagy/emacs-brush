@@ -101,6 +101,7 @@ the command to run.")
   "Minor mode that installs the evil bindings of `brush-evil-mode'."
   :group 'brush
   :lighter nil
+  :interactive nil
   (if brush-evil-local-mode
       (progn
         (brush-evil--install)
@@ -126,6 +127,7 @@ the command to run.")
   :global t
   :group 'brush
   :lighter nil
+  :interactive (brush-mode)
   (if brush-evil-mode
       (progn
         (add-hook 'brush-mode-hook #'brush-evil--enable-buffer)
