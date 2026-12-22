@@ -1,0 +1,54 @@
+#+title:   emacs-brush
+#+author:  Daniel Nagy
+#+options: toc:2
+
+Drive [[https://github.com/reubeno/brush][brush]] shell sessions from Emacs.
+The native module is written in Rust with [[https://github.com/ubolonton/emacs-module-rs][emacs-module-rs]] and ~brush-core~.
+~brush-core~ is purely native code: put ~brush-core.so~ on ~load-path~, and ~brush.el~ exposes ~cl-defstruct~ types with ~map.el~ and ~seq.el~ methods.
+
+* Usage
+
+#+begin_src elisp
+(require 'brush)
+(let* ((session (brush-session-start))
+       (execution (brush-session-run session "echo hello")))
+  (seq-length session)             ; => 1
+  (seqp session)                   ; => t
+  (map-elt execution 'stdout)      ; => "hello\n"
+  (map-elt execution 'status)      ; => 0
+  (mapp execution)                 ; => t
+  (brush-session-close session))
+#+end_src
+
+The session keeps shell variables, functions and the working directory between runs.
+Each run returns a ~brush-execution~ map with keys ~command~, ~stdout~, ~stderr~ and ~status~.
+The session is a sequence of its executions, oldest first.
+Executions are read-only maps: ~map-put!~ and ~map-delete~ signal ~user-error~.
+
+~brush-session-close~ releases the native shell handle explicitly.
+The garbage collector also drops the handle, and closes the shell, when the Lisp session object is collected.
+An ~exit~ command closes the session after recording its execution.
+
+The shell runs inside Emacs, so process-wide builtins (~exec~, ~suspend~, ~kill~, ~umask~, ~ulimit~, ~fg~ and ~bg~) are replaced by stubs that fail without touching the Emacs process.
+
+* Module
+
+The dynamic module is built by the flake:
+
+#+begin_src sh
+nix build .#brush-module
+#+end_src
+
+The result contains ~share/emacs/site-lisp/brush-core.so~; add that directory to ~load-path~.
+The Nix package adds it through ~packageRequires~ automatically.
+For a manual build, rename ~libbrush_module.so~ to ~brush-core.so~ in a directory on ~load-path~.
+
+* Tests
+
+#+begin_src sh
+nix build -L
+#+end_src
+
+* License
+
+[[https://www.gnu.org/licenses/agpl-3.0.html][AGPL-3.0-or-later]].
