@@ -94,6 +94,44 @@ fn kill_groups(groups: &Arc<Mutex<Vec<i32>>>) {
     clear_groups(groups);
 }
 
+/// Let Tokio initialize its signal listeners, then restore Emacs's handlers.
+///
+/// Tokio installs process-wide handlers through `signal-hook-registry`.
+/// Inside Emacs, Emacs's SIGCHLD handler and that handler chain into each
+/// other through `lib_child_handler` until the stack overflows. Tokio skips
+/// installation once a signal is initialized, so restoring Emacs's action
+/// leaves Emacs as the only handler installed.
+#[cfg(unix)]
+#[allow(
+    unsafe_code,
+    reason = "sigaction is needed to inspect and restore Emacs's exact signal actions"
+)]
+fn restore_emacs_signal_handlers(runtime: &tokio::runtime::Runtime) -> std::io::Result<()> {
+    use std::ptr;
+
+    use nix::libc;
+
+    let _guard = runtime.enter();
+    for signal in [libc::SIGINT, libc::SIGTSTP, libc::SIGCHLD] {
+        let mut old = std::mem::MaybeUninit::<libc::sigaction>::uninit();
+        // SAFETY: sigaction writes the current action into the provided pointer.
+        if unsafe { libc::sigaction(signal, ptr::null(), old.as_mut_ptr()) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: sigaction returned success and initialized `old`.
+        let old = unsafe { old.assume_init() };
+        let registered =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::from_raw(signal));
+        // SAFETY: `old` is the action returned by sigaction for this signal.
+        let restore_result = unsafe { libc::sigaction(signal, &raw const old, ptr::null_mut()) };
+        drop(registered?);
+        if restore_result != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 emacs::plugin_is_GPL_compatible!();
 
 #[emacs::module(name = "brush-core", defun_prefix = "brush-core", mod_in_name = false)]
@@ -266,6 +304,10 @@ fn session_start() -> Result<SessionHandle> {
         .enable_all()
         .build()
         .map_err(|err| emacs::Error::msg(format!("failed to start tokio runtime: {err}")))?;
+    #[cfg(unix)]
+    restore_emacs_signal_handlers(&runtime).map_err(|err| {
+        emacs::Error::msg(format!("failed to restore Emacs signal handlers: {err}"))
+    })?;
     let (shell, groups) = runtime
         .block_on(build_shell())
         .map_err(|err| emacs::Error::msg(format!("failed to start brush shell: {err}")))?;
