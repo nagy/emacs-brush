@@ -114,6 +114,24 @@
   (should-not (commandp 'brush-prompt-local-mode))
   (should (commandp 'brush)))
 
+(ert-deftest brush-mode-fast-command-paints-once ()
+  "A fast command skips the running row and renders once."
+  (let ((renders 0)
+        (brush-mode--paint-delay 5)
+        (original (symbol-function 'list-mode--render)))
+    (cl-letf (((symbol-function 'list-mode--render)
+               (lambda (&rest args)
+                 (setq renders (1+ renders))
+                 (apply original args))))
+      (brush-mode-test--with-buffer
+        (setq renders 0)
+        (brush-mode-test--submit "echo hi")
+        (should (null list-mode-rows))
+        (brush-mode-test--wait-idle)
+        (should (= renders 1))
+        (should-not brush-mode--paint-timer)
+        (should (= (length list-mode-rows) 1))))))
+
 (ert-deftest brush-mode-submit-renders-row-and-output ()
   "Submitting a command clears the prompt and renders its output."
   (brush-mode-test--with-buffer

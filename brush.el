@@ -61,6 +61,7 @@
 (declare-function brush-core-session-start-in "ext:brush-core" (directory))
 (declare-function brush-core-session-run "ext:brush-core" (session command))
 (declare-function brush-core-session-run-async "ext:brush-core" (session command))
+(declare-function brush-core-session-set-notifier "ext:brush-core" (session process))
 (declare-function brush-core-session-poll "ext:brush-core" (session))
 (declare-function brush-core-session-cancel "ext:brush-core" (session))
 (declare-function brush-core-session-cwd "ext:brush-core" (session))
@@ -84,7 +85,8 @@ times, and ERROR holds the message of a failed run."
   (next-id 0)
   (queue nil)
   (current nil)
-  (timer nil)
+  (notifier nil)
+  (notifier-finalizer nil)
   (cwd nil))
 
 (defun brush-session-executions (session)
@@ -199,6 +201,64 @@ With TESTFN, compare keys using TESTFN instead of the fast slot lookup."
   "Return SESSION's executions converted to TARGET."
   (seq-into (brush-session-executions session) target))
 
+(defvar brush--notifiers (make-hash-table :test #'eq :weakness 'value)
+  "Map completion notification processes to their sessions.")
+
+(defun brush--notifier-filter (process _output)
+  "Collect the session behind notification PROCESS."
+  (when-let* ((session (gethash process brush--notifiers)))
+    (brush--poll session)))
+
+(defun brush--notifier-sentinel (process _event)
+  "Replace PROCESS when SESSION's notification pipe closes unexpectedly."
+  (unless (process-live-p process)
+    (when-let* ((session (gethash process brush--notifiers)))
+      (remhash process brush--notifiers)
+      (when (eq process (brush-session-notifier session))
+        (setf (brush-session-notifier session) nil
+              (brush-session-notifier-finalizer session) nil)
+        (when (brush-session-handle session)
+          (condition-case err
+              (brush--install-notifier session)
+            (error
+             (message "Brush notifier failed: %s"
+                      (error-message-string err)))))
+        (brush--poll session)))))
+
+(defun brush--close-notifier (session)
+  "Delete SESSION's completion notification pipe process."
+  (when-let* ((process (brush-session-notifier session)))
+    (setf (brush-session-notifier session) nil
+          (brush-session-notifier-finalizer session) nil)
+    (remhash process brush--notifiers)
+    (when (process-live-p process)
+      (delete-process process))))
+
+(defun brush--install-notifier (session)
+  "Create SESSION's completion notification pipe process."
+  (let ((process
+         (make-pipe-process
+          :name "brush-notify"
+          :buffer nil
+          :noquery t
+          :coding 'binary
+          :filter #'brush--notifier-filter
+          :sentinel #'brush--notifier-sentinel)))
+    (condition-case err
+        (brush-core-session-set-notifier (brush-session-handle session)
+                                         process)
+      (error
+       (delete-process process)
+       (signal (car err) (cdr err))))
+    (puthash process session brush--notifiers)
+    (setf (brush-session-notifier session) process
+          (brush-session-notifier-finalizer session)
+          (make-finalizer
+           (lambda ()
+             (remhash process brush--notifiers)
+             (when (process-live-p process)
+               (delete-process process)))))))
+
 (defun brush-session-start (&optional directory)
   "Start a new brush shell session and return it.
 DIRECTORY is the initial working directory, defaulting to the
@@ -214,6 +274,7 @@ current buffer's `default-directory'."
           (condition-case nil
               (brush-core-session-cwd handle)
             (error nil)))
+    (brush--install-notifier session)
     session))
 
 (defun brush-session-busy-p (session)
@@ -264,23 +325,6 @@ current buffer's `default-directory'."
     (dolist (job (nreverse jobs))
       (brush--call-callback job))))
 
-(defun brush--stop-timer (session)
-  "Stop SESSION's poll timer when it runs."
-  (when-let* ((timer (brush-session-timer session)))
-    (cancel-timer timer)
-    (setf (brush-session-timer session) nil)))
-
-(defun brush--stop-timer-if-idle (session)
-  "Stop SESSION's poll timer when it has no active job."
-  (unless (brush-session-current session)
-    (brush--stop-timer session)))
-
-(defun brush--ensure-timer (session)
-  "Start SESSION's poll timer when it is not running."
-  (unless (brush-session-timer session)
-    (setf (brush-session-timer session)
-          (run-at-time 0.02 0.02 #'brush--poll session))))
-
 (defun brush--start-next (session)
   "Start SESSION's next queued job when none is active."
   (when (and (null (brush-session-current session))
@@ -304,9 +348,7 @@ current buffer's `default-directory'."
                    (brush-execution-finished execution) (float-time))
              (setf (brush-session-current session) nil)
              (brush--call-callback job)
-             (brush--start-next session)))
-          (when (brush-session-current session)
-            (brush--ensure-timer session)))))))
+             (brush--start-next session))))))))
 
 (defun brush--poll (session)
   "Collect SESSION's active async outcome and advance its queue."
@@ -326,7 +368,6 @@ current buffer's `default-directory'."
           (brush--update-cwd session handle)
           (setf (brush-session-current session) nil)
           (brush--start-next session)
-          (brush--stop-timer-if-idle session)
           (brush--call-callback job)))
        ((null value) nil)
        ((eq value 'cancelled)
@@ -334,7 +375,6 @@ current buffer's `default-directory'."
         (brush--update-cwd session handle)
         (setf (brush-session-current session) nil)
         (brush--start-next session)
-        (brush--stop-timer-if-idle session)
         (brush--call-callback job))
        ((consp value)
         (pcase-let ((`(,stdout ,stderr ,status ,exited) value))
@@ -349,15 +389,14 @@ current buffer's `default-directory'."
                 (let ((queued (brush-session-queue session)))
                   (setf (brush-session-handle session) nil
                         (brush-session-queue session) nil)
+                  (brush--close-notifier session)
                   (dolist (queued-job queued)
                     (brush--mark-cancelled (brush-job-execution queued-job)))
-                  (brush--stop-timer session)
                   (brush--call-callback job)
                   (dolist (queued-job queued)
                     (brush--call-callback queued-job)))
               (brush--update-cwd session handle)
               (brush--start-next session)
-              (brush--stop-timer-if-idle session)
               (brush--call-callback job)))))))))
 
 (defun brush-session-close (session)
@@ -370,8 +409,8 @@ receive their callbacks."
       (ignore-errors (brush-core-session-cancel handle)))
     (ignore-errors (brush-core-session-close handle))
     (setf (brush-session-handle session) nil))
+  (brush--close-notifier session)
   (brush--cancel-pending session)
-  (brush--stop-timer session)
   nil)
 
 (defun brush-session-cancel (session)
@@ -389,8 +428,6 @@ reports the cancellation."
     (setf (brush-session-queue session) nil)
     (dolist (job queued)
       (brush--mark-cancelled (brush-job-execution job)))
-    (unless active
-      (brush--stop-timer session))
     (dolist (job queued)
       (brush--call-callback job))
     (and (or active (consp queued)) t)))
@@ -420,7 +457,9 @@ an active or queued async execution."
         (setf (brush-session-executions-reversed session)
               (cons execution (brush-session-executions-reversed session)))
         (if exited
-            (setf (brush-session-handle session) nil)
+            (progn
+              (setf (brush-session-handle session) nil)
+              (brush--close-notifier session))
           (brush--update-cwd session handle))
         execution))))
 

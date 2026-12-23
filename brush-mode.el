@@ -224,6 +224,15 @@ parent face."
 (defvar-local brush-mode--updating-prompt nil
   "Non-nil while brush replaces the prompt text itself.")
 
+(defvar-local brush-mode--rendering nil
+  "Non-nil while brush rebuilds the table.")
+
+(defvar-local brush-mode--paint-timer nil
+  "Pending timer for the first paint of a running command.")
+
+(defconst brush-mode--paint-delay 0.05
+  "Seconds to wait before painting a command's running row.")
+
 (defvar-local brush-mode--prompt-window-points nil
   "Prompt input offsets of non-selected windows at the last capture.")
 
@@ -519,11 +528,34 @@ START is the beginning of the prompt line."
       (when was-active
         (brush-mode--recenter-prompt-windows start)))))
 
+(defun brush-mode--cancel-paint-timer ()
+  "Cancel the pending delayed table paint."
+  (when brush-mode--paint-timer
+    (cancel-timer brush-mode--paint-timer)
+    (setq-local brush-mode--paint-timer nil)))
+
+(defun brush-mode--paint-later (buffer)
+  "Refresh BUFFER when a running command did not finish yet."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (setq-local brush-mode--paint-timer nil)
+      (unless brush-mode--closing
+        (brush-mode--refresh)))))
+
+(defun brush-mode--schedule-paint ()
+  "Schedule the first paint of the current buffer's running command."
+  (unless brush-mode--paint-timer
+    (setq-local brush-mode--paint-timer
+                (run-at-time brush-mode--paint-delay nil
+                             #'brush-mode--paint-later
+                             (current-buffer)))))
+
 (defun brush-mode--refresh ()
   "Render the current session rows and prompt again."
   (unless brush-mode--closing
     (brush-mode--capture-prompt-state)
-    (let ((rows (brush-mode--rows)))
+    (let ((brush-mode--rendering t)
+          (rows (brush-mode--rows)))
       (if (equal rows list-mode-rows)
           (list-mode-reprint)
         (list-mode-set-rows rows)))
@@ -563,7 +595,7 @@ START is the beginning of the prompt line."
 
 (defun brush-mode--after-change (&rest _ignored)
   "Keep the prompt draft in step with buffer edits."
-  (unless brush-mode--updating-prompt
+  (unless (or brush-mode--updating-prompt brush-mode--rendering)
     (brush-mode--capture-prompt-state)))
 
 (defun brush-mode--leave-prompt-prefix ()
@@ -585,6 +617,7 @@ START is the beginning of the prompt line."
   "Close the brush session when its buffer is killed."
   (unless brush-mode--closing
     (setq-local brush-mode--closing t)
+    (brush-mode--cancel-paint-timer)
     (when brush-mode--session
       (brush-session-close brush-mode--session))))
 
@@ -594,6 +627,7 @@ START is the beginning of the prompt line."
     (when (buffer-live-p buffer)
       (with-current-buffer buffer
         (unless brush-mode--closing
+          (brush-mode--cancel-paint-timer)
           (brush-mode--refresh))))))
 
 ;;; Commands
@@ -615,7 +649,8 @@ START is the beginning of the prompt line."
         (brush-session-run-async
          session command
          (brush-mode--run-callback buffer))
-        (brush-mode--refresh)))))
+        (when (brush-session-busy-p session)
+          (brush-mode--schedule-paint))))))
 
 (defun brush-history-previous ()
   "Replace the prompt input with the previous submitted command."
@@ -658,6 +693,7 @@ START is the beginning of the prompt line."
   (unless (brush-mode--session-live-p)
     (user-error "Brush session is closed"))
   (when (brush-session-cancel brush-mode--session)
+    (brush-mode--cancel-paint-timer)
     (brush-mode--refresh)))
 
 (defun brush-revert (&rest _ignored)
@@ -667,6 +703,7 @@ current shell, starts a fresh session in the same working directory
 and clears the table, command history and prompt."
   (declare (modes brush-mode))
   (interactive)
+  (brush-mode--cancel-paint-timer)
   (let* ((old brush-mode--session)
          (directory (or (and old (brush-session-cwd old))
                         default-directory))
@@ -756,6 +793,8 @@ keymaps.
   (setq-local brush-mode--prompt-offset 0)
   (setq-local brush-mode--closing nil)
   (setq-local brush-mode--updating-prompt nil)
+  (setq-local brush-mode--rendering nil)
+  (setq-local brush-mode--paint-timer nil)
   (setq-local brush-mode--prompt-window-points nil)
   ;; The parent hook runs after the body, so the brush hook disables
   ;; `list-mode-evil-mode' after it and the optional brush-evil layer

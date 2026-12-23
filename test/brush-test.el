@@ -178,12 +178,41 @@
 (ert-deftest brush-test-close ()
   "Closing a session releases the handle and rejects further runs."
   (let ((session (brush-session-start)))
+    (should (process-live-p (brush-session-notifier session)))
     (brush-session-run session "echo hi")
     (should-not (brush-session-close session))
     (should-not (brush-session-handle session))
+    (should-not (brush-session-notifier session))
     (should-error (brush-session-run session "echo hi") :type 'user-error)
     (should-not (brush-session-close session))
     (should (= (seq-length session) 1))))
+
+(ert-deftest brush-test-gc-deletes-notifier ()
+  "Collecting a session deletes its notification pipe."
+  (let (process)
+    (let ((session (brush-session-start)))
+      (setq process (brush-session-notifier session)))
+    (garbage-collect)
+    (garbage-collect)
+    (should-not (process-live-p process))))
+
+(ert-deftest brush-test-notifier-recovers-from-deletion ()
+  "Deleting the notification pipe does not wedge an async run."
+  (let* ((session (brush-session-start))
+         (done nil))
+    (unwind-protect
+        (progn
+          (brush-session-run-async
+           session
+           "sleep 0.05; echo recovered"
+           (lambda (execution)
+             (setq done execution)))
+          (delete-process (brush-session-notifier session))
+          (should (brush-test--wait (lambda () done)))
+          (should (eq (brush-execution-state done) 'done))
+          (should (equal (brush-execution-stdout done) "recovered\n"))
+          (should (process-live-p (brush-session-notifier session))))
+      (brush-session-close session))))
 
 (ert-deftest brush-test-async-queue-and-callbacks ()
   "Async commands run FIFO and call their callbacks in order."

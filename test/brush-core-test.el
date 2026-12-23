@@ -17,6 +17,7 @@
 (declare-function brush-core-session-start-in "ext:brush-core" (directory))
 (declare-function brush-core-session-run "ext:brush-core" (session command))
 (declare-function brush-core-session-run-async "ext:brush-core" (session command))
+(declare-function brush-core-session-set-notifier "ext:brush-core" (session process))
 (declare-function brush-core-session-poll "ext:brush-core" (session))
 (declare-function brush-core-session-cancel "ext:brush-core" (session))
 (declare-function brush-core-session-cwd "ext:brush-core" (session))
@@ -75,6 +76,27 @@
   (let ((session (brush-core-session-start)))
     (brush-core-session-close session)
     (should-error (brush-core-session-run session "echo hello"))))
+
+(ert-deftest brush-core-test-notifier-pipe ()
+  "An async worker writes to the session's notification pipe."
+  (let* ((session (brush-core-session-start))
+         (output nil)
+         (process (make-pipe-process
+                   :name "brush-core-test-notify"
+                   :buffer nil
+                   :noquery t
+                   :filter (lambda (_process chunk)
+                             (push chunk output)))))
+    (unwind-protect
+        (progn
+          (brush-core-session-set-notifier session process)
+          (should-not (brush-core-session-run-async session "echo notified"))
+          (should (brush-core-test--wait (lambda () output)))
+          (should (equal (brush-core-test--poll session)
+                         '("notified\n" "" 0 nil))))
+      (brush-core-session-close session)
+      (when (process-live-p process)
+        (delete-process process)))))
 
 (ert-deftest brush-core-test-async-run-and-cwd ()
   "Async runs return output and keep the working directory."

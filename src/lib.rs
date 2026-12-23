@@ -146,6 +146,8 @@ fn init(_: &Env) -> Result<()> {
 }
 
 type CommandOutput = (Vec<u8>, Vec<u8>, u8, bool);
+type Notifier = Arc<Mutex<Option<Box<dyn std::io::Write + Send + Sync>>>>;
+const NOTIFY_BYTE: &[u8] = b"1";
 
 struct AsyncJob {
     cancel: Option<oneshot::Sender<()>>,
@@ -167,6 +169,7 @@ struct ActiveSession {
     runtime: tokio::runtime::Runtime,
     job: Option<AsyncJob>,
     groups: Arc<Mutex<Vec<i32>>>,
+    notifier: Notifier,
 }
 
 struct SessionHandle {
@@ -268,6 +271,7 @@ async fn run_job(
     cancel: oneshot::Receiver<()>,
     outcome: Arc<Mutex<Option<JobOutcome>>>,
     groups: Arc<Mutex<Vec<i32>>>,
+    notifier: Notifier,
 ) {
     enum RunResult {
         Finished(std::result::Result<CommandOutput, String>),
@@ -297,6 +301,12 @@ async fn run_job(
     if let Ok(mut slot) = outcome.lock() {
         *slot = Some(outcome_value);
     }
+    if let Ok(mut slot) = notifier.lock()
+        && let Some(writer) = slot.as_mut()
+    {
+        let _ = writer.write_all(NOTIFY_BYTE);
+        let _ = writer.flush();
+    }
 }
 
 fn start_session(directory: Option<String>) -> Result<SessionHandle> {
@@ -319,6 +329,7 @@ fn start_session(directory: Option<String>) -> Result<SessionHandle> {
             runtime,
             job: None,
             groups,
+            notifier: Arc::new(Mutex::new(None)),
         }),
     })
 }
@@ -360,6 +371,7 @@ fn session_run<'e>(
             runtime,
             job: _,
             groups,
+            notifier: _,
         } = active;
         let shell = shell_slot
             .as_mut()
@@ -386,6 +398,30 @@ fn session_run<'e>(
     env.list(&values)
 }
 
+/// Set PROCESS as SESSION's completion notification pipe.
+///
+/// Replaces any previous pipe, including the one a running job will use.
+/// PROCESS must be an Emacs pipe process.  When an async run finishes, the
+/// worker writes one byte to it so its filter can collect the answer.
+#[defun]
+fn session_set_notifier<'e>(
+    env: &'e Env,
+    session: &mut SessionHandle,
+    process: Value<'e>,
+) -> Result<()> {
+    let active = session
+        .session
+        .as_mut()
+        .ok_or_else(|| emacs::Error::msg("brush session is closed"))?;
+    let writer = env.open_channel(process)?;
+    let mut slot = active
+        .notifier
+        .lock()
+        .map_err(|_| emacs::Error::msg("brush notifier lock is poisoned"))?;
+    *slot = Some(Box::new(writer));
+    Ok(())
+}
+
 /// Start running COMMAND on SESSION's worker runtime and return nil.
 ///
 /// Use `session_poll` to collect the answer, and `session_cancel` to
@@ -404,13 +440,19 @@ fn session_run_async(session: &mut SessionHandle, command: String) -> Result<()>
         .take()
         .ok_or_else(|| emacs::Error::msg("brush session is busy"))?;
     let groups = Arc::clone(&active.groups);
+    let notifier = Arc::clone(&active.notifier);
     clear_groups(&groups);
     let outcome = Arc::new(Mutex::new(None));
     let task_outcome = Arc::clone(&outcome);
     let (cancel, cancel_rx) = oneshot::channel();
-    active
-        .runtime
-        .spawn(run_job(shell, command, cancel_rx, task_outcome, groups));
+    active.runtime.spawn(run_job(
+        shell,
+        command,
+        cancel_rx,
+        task_outcome,
+        groups,
+        notifier,
+    ));
     active.job = Some(AsyncJob {
         cancel: Some(cancel),
         outcome,
@@ -516,6 +558,9 @@ fn session_cwd(session: &mut SessionHandle) -> Result<String> {
 #[defun]
 fn session_close(session: &mut SessionHandle) -> Result<()> {
     if let Some(active) = session.session.as_mut() {
+        if let Ok(mut slot) = active.notifier.lock() {
+            slot.take();
+        }
         if let Some(job) = active.job.as_mut()
             && let Some(cancel) = job.cancel.take()
         {
