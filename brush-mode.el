@@ -405,7 +405,7 @@ parent face."
   (let ((cwd (and brush-mode--session
                   (brush-session-cwd brush-mode--session))))
     (if (and (stringp cwd) (not (string-empty-p cwd)))
-        (format "%s$ " (abbreviate-file-name cwd))
+        (format "%s $ " (abbreviate-file-name cwd))
       "$ ")))
 
 (defun brush-mode--update-prompt-map ()

@@ -65,7 +65,7 @@ The shell runs inside Emacs, so process-wide builtins (~exec~, ~suspend~, ~kill~
 (brush)
 #+end_src
 
-The table has an editable prompt at the end of the buffer, showing the shell's working directory and ~$~ followed by a space.
+The table has an editable prompt at the end of the buffer, showing the shell's working directory, a space and ~$~ followed by a space.
 Point on the prompt edits normally; point in the table uses the ~list-mode~ keys.
 ~RET~ submits the prompt command, clears the input for the next command and keeps running commands in a FIFO queue.
 ~M-p~ and ~M-n~ navigate the session's command history.

@@ -89,6 +89,12 @@
     (should (equal (brush-mode--prompt-input) "ab"))
     (should-error (list-mode-set-sort "Command"))))
 
+(ert-deftest brush-mode-prompt-separates-cwd-and-marker ()
+  "The prompt prefix puts a space between the working directory and $."
+  (brush-mode-test--with-buffer
+    (let ((brush-mode--session (make-brush-session :cwd "/tmp")))
+      (should (equal (brush-mode--prompt-prefix) "/tmp $ ")))))
+
 (ert-deftest brush-mode-commands-declare-their-modes ()
   "Brush buffer commands are annotated for `brush-mode'."
   (dolist (command '(brush-submit
