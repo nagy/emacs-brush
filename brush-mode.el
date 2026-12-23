@@ -82,7 +82,7 @@ parent face."
   execution)
 
 (cl-defstruct (brush-output-row (:include list-row)
-                                 (:constructor brush-output-row-create))
+                                (:constructor brush-output-row-create))
   "Row of one output line of a shell execution."
   stream
   text)
@@ -142,14 +142,14 @@ parent face."
   (let ((cells (vector))
         (column 0))
     (cl-labels ((ensure (width)
-                (when (> width (length cells))
-                  (let ((grown (make-vector width ?\s)))
-                    (dotimes (index (length cells))
-                      (aset grown index (aref cells index)))
-                    (setq cells grown))))
-              (put (index char)
-                (ensure (1+ index))
-                (aset cells index char)))
+                 (when (> width (length cells))
+                   (let ((grown (make-vector width ?\s)))
+                     (dotimes (index (length cells))
+                       (aset grown index (aref cells index)))
+                     (setq cells grown))))
+                (put (index char)
+                  (ensure (1+ index))
+                  (aset cells index char)))
       (dolist (char (string-to-list line))
         (cond
          ((= char ?\t)
@@ -660,6 +660,29 @@ START is the beginning of the prompt line."
   (when (brush-session-cancel brush-mode--session)
     (brush-mode--refresh)))
 
+(defun brush-revert (&rest _ignored)
+  "Reset the brush session and clear its history.
+This is the `revert-buffer-function' of `brush-mode'.  It closes the
+current shell, starts a fresh session in the same working directory
+and clears the table, command history and prompt."
+  (declare (modes brush-mode))
+  (interactive)
+  (let* ((old brush-mode--session)
+         (directory (or (and old (brush-session-cwd old))
+                        default-directory))
+         (session (brush-session-start directory)))
+    (when old
+      (let ((brush-mode--closing t))
+        (brush-session-close old)))
+    (setq-local brush-mode--session session)
+    (setq-local brush-mode--history nil
+                brush-mode--history-index nil
+                brush-mode--history-draft ""
+                brush-mode--auto-expanded (make-hash-table :test #'eql))
+    (brush-mode--refresh)
+    (brush-mode--set-prompt-input "")
+    t))
+
 ;;; Keymaps
 
 (defvar-keymap brush-mode-map
@@ -719,6 +742,7 @@ keymaps.
                       '("Command" 0 nil)))
   (setq-local list-mode-default-sort-key nil)
   (setq-local list-mode-refresh-function #'brush-mode--refresh)
+  (setq-local revert-buffer-function #'brush-revert)
   (setq-local brush-mode--session (brush-session-start default-directory))
   (setq-local brush-mode--draft "")
   (setq-local brush-mode--history nil)

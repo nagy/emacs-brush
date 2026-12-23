@@ -81,6 +81,7 @@
     (should (eq (key-binding (kbd "M-p")) 'brush-history-previous))
     (should (eq (key-binding (kbd "M-n")) 'brush-history-next))
     (should (eq (key-binding (kbd "C-c C-c")) 'brush-cancel))
+    (should (eq revert-buffer-function 'brush-revert))
     (should (eq (key-binding (kbd "DEL")) 'delete-backward-char))
     (should (eq (key-binding (kbd "<backspace>"))
                 'delete-backward-char))
@@ -107,6 +108,7 @@
                      brush-history-previous
                      brush-history-next
                      brush-cancel
+                     brush-revert
                      brush-prompt-self-insert))
     (should (equal (command-modes command) '(brush-mode))))
   (should-not (commandp 'brush-prompt-local-mode))
@@ -302,6 +304,54 @@
                             (brush-execution-started
                              (brush-execution-row-execution last-row)))
                            "0" "echo after"))))))
+
+(ert-deftest brush-mode-revert-resets-session-and-history ()
+  "Reverting replaces the session, closes the old shell and clears history."
+  (brush-mode-test--with-buffer
+    (let ((directory (make-temp-file "brush-mode-revert-" t))
+          old cwd)
+      (unwind-protect
+          (progn
+            (brush-mode-test--submit
+             (format "cd %s" (shell-quote-argument directory)))
+            (brush-mode-test--wait-idle)
+            (brush-mode-test--submit "echo old")
+            (brush-mode-test--wait-idle)
+            (brush-mode--set-prompt-input "draft")
+            (goto-char (point-max))
+            (brush-history-previous)
+            (should (equal (brush-mode--prompt-input) "echo old"))
+            (setq old brush-mode--session
+                  cwd (brush-session-cwd old))
+            (revert-buffer t t)
+            (should-not (eq brush-mode--session old))
+            (should-not (brush-session-handle old))
+            (should (= (seq-length brush-mode--session) 0))
+            (should (equal (file-name-as-directory
+                            (file-truename
+                             (brush-session-cwd brush-mode--session)))
+                           (file-name-as-directory
+                            (file-truename cwd))))
+            (should (null list-mode-rows))
+            (should-not brush-mode--history)
+            (should-not brush-mode--history-index)
+            (should (equal (brush-mode--prompt-input) ""))
+            (should (brush-mode--in-prompt-p))
+            (brush-history-previous)
+            (should (equal (brush-mode--prompt-input) ""))
+            (brush-mode-test--submit "echo fresh")
+            (brush-mode-test--wait-idle)
+            (should (= (seq-length brush-mode--session) 1))
+            (should (equal (brush-mode-test--cells (car list-mode-rows))
+                           (list (format-time-string
+                                  "%H:%M:%S"
+                                  (brush-execution-started
+                                   (brush-execution-row-execution
+                                    (car list-mode-rows))))
+                                 "0" "echo fresh"))))
+        (when (brush-mode--session-live-p)
+          (brush-session-close brush-mode--session))
+        (delete-directory directory t)))))
 
 (ert-deftest brush-mode-status-face-follows-exit-code ()
   "Zero status uses the success face and non-zero status uses error."
