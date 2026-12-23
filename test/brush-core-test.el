@@ -14,6 +14,7 @@
 (require 'brush-core)
 
 (declare-function brush-core-session-start "ext:brush-core" ())
+(declare-function brush-core-session-start-in "ext:brush-core" (directory))
 (declare-function brush-core-session-run "ext:brush-core" (session command))
 (declare-function brush-core-session-run-async "ext:brush-core" (session command))
 (declare-function brush-core-session-poll "ext:brush-core" (session))
@@ -48,6 +49,18 @@
           (should (equal (nth 2 result) 0))
           (should-not (nth 3 result)))
       (brush-core-session-close session))))
+
+(ert-deftest brush-core-test-start-directory ()
+  "A raw session starts in the requested directory."
+  (let* ((directory (make-temp-file "brush-core-start-dir-" t))
+         (session (brush-core-session-start-in directory)))
+    (unwind-protect
+        (should (equal (file-name-as-directory
+                        (file-truename (brush-core-session-cwd session)))
+                       (file-name-as-directory
+                        (file-truename directory))))
+      (brush-core-session-close session)
+      (delete-directory directory t))))
 
 (ert-deftest brush-core-test-exit ()
   "An exit command returns its status and reports that the shell exited."

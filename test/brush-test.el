@@ -62,6 +62,29 @@
           (should (= (length (seq-subseq session 1 2)) 1)))
       (brush-session-close session))))
 
+(ert-deftest brush-test-starts-in-default-directory ()
+  "A session starts in the current buffer's `default-directory'."
+  (let* ((directory (make-temp-file "brush-test-start-" t))
+         (other (make-temp-file "brush-test-other-" t))
+         (default-directory (file-name-as-directory directory))
+         (session (brush-session-start)))
+    (unwind-protect
+        (progn
+          (should (equal (file-name-as-directory
+                          (file-truename (brush-session-cwd session)))
+                         (file-name-as-directory (file-truename directory))))
+          (should (equal (string-trim
+                          (map-elt (brush-session-run session "pwd") 'stdout))
+                         (file-truename directory)))
+          (brush-session-close session)
+          (setq session (brush-session-start other))
+          (should (equal (file-name-as-directory
+                          (file-truename (brush-session-cwd session)))
+                         (file-name-as-directory (file-truename other)))))
+      (brush-session-close session)
+      (delete-directory directory t)
+      (delete-directory other t))))
+
 (ert-deftest brush-test-shell-state-persists ()
   "Working directory and variables persist across runs."
   (let* ((directory (make-temp-file "brush-test-" t))

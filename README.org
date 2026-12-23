@@ -22,6 +22,7 @@ The optional ~brush-mode~ builds on [[https://github.com/nagy/emacs-list-mode][l
 #+end_src
 
 The session keeps shell variables, functions and the working directory between runs.
+~brush-session-start~ starts the shell in the current buffer's ~default-directory~, or in an optional directory argument.
 Each run returns a ~brush-execution~ map with keys ~command~, ~stdout~, ~stderr~ and ~status~.
 The session is a sequence of its executions, oldest first.
 Executions are read-only maps: ~map-put!~ and ~map-delete~ signal ~user-error~.
@@ -58,6 +59,7 @@ The shell runs inside Emacs, so process-wide builtins (~exec~, ~suspend~, ~kill~
 * Major mode
 
 ~M-x brush~ starts a fresh session in a fresh buffer named from one global counter: ~*brush-1*~, ~*brush-2*~, and so on.
+The shell starts in the invoking buffer's ~default-directory~.
 ~brush-mode~ derives from ~list-mode~ and shows each executed command as one expandable row of a tabulated list with ~Time~, ~?~ and ~Command~ columns, oldest first and with no sorting.
 A zero status uses the ~success~ face and a non-zero status uses the ~error~ face.
 

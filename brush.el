@@ -58,6 +58,7 @@
   :prefix "brush-")
 
 (declare-function brush-core-session-start "ext:brush-core" ())
+(declare-function brush-core-session-start-in "ext:brush-core" (directory))
 (declare-function brush-core-session-run "ext:brush-core" (session command))
 (declare-function brush-core-session-run-async "ext:brush-core" (session command))
 (declare-function brush-core-session-poll "ext:brush-core" (session))
@@ -198,9 +199,16 @@ With TESTFN, compare keys using TESTFN instead of the fast slot lookup."
   "Return SESSION's executions converted to TARGET."
   (seq-into (brush-session-executions session) target))
 
-(defun brush-session-start ()
-  "Start a new brush shell session and return it."
-  (let* ((handle (brush-core-session-start))
+(defun brush-session-start (&optional directory)
+  "Start a new brush shell session and return it.
+DIRECTORY is the initial working directory, defaulting to the
+current buffer's `default-directory'."
+  (let* ((directory (or directory default-directory))
+         (handle (brush-core-session-start-in
+                  (and (stringp directory)
+                       (not (string-empty-p directory))
+                       (directory-file-name
+                        (expand-file-name directory)))))
          (session (make-brush-session :handle handle)))
     (setf (brush-session-cwd session)
           (condition-case nil

@@ -719,7 +719,7 @@ keymaps.
                       '("Command" 0 nil)))
   (setq-local list-mode-default-sort-key nil)
   (setq-local list-mode-refresh-function #'brush-mode--refresh)
-  (setq-local brush-mode--session (brush-session-start))
+  (setq-local brush-mode--session (brush-session-start default-directory))
   (setq-local brush-mode--draft "")
   (setq-local brush-mode--history nil)
   (setq-local brush-mode--history-index nil)
@@ -750,9 +750,11 @@ keymaps.
 (defun brush ()
   "Start a new brush shell session in a fresh buffer."
   (interactive)
-  (let* ((number (setq brush--session-counter (1+ brush--session-counter)))
+  (let* ((directory default-directory)
+         (number (setq brush--session-counter (1+ brush--session-counter)))
          (buffer (generate-new-buffer (format "*brush-%d*" number))))
     (with-current-buffer buffer
+      (setq-local default-directory directory)
       (brush-mode))
     (pop-to-buffer buffer)
     buffer))

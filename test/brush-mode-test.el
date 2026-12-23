@@ -363,6 +363,33 @@
         (when (buffer-live-p buffer)
           (kill-buffer buffer))))))
 
+(ert-deftest brush-mode-starts-in-invoking-directory ()
+  "`brush' starts its shell in the invoking buffer's directory."
+  (let ((directory (make-temp-file "brush-mode-start-" t))
+        (brush--session-counter 0)
+        buffer)
+    (unwind-protect
+        (progn
+          (cl-letf (((symbol-function 'pop-to-buffer)
+                     (lambda (created &rest _)
+                       (setq buffer created)
+                       created)))
+            (with-temp-buffer
+              (setq default-directory (file-name-as-directory directory))
+              (brush)))
+          (with-current-buffer buffer
+            (should (equal (file-name-as-directory
+                            (file-truename
+                             (brush-session-cwd brush-mode--session)))
+                           (file-name-as-directory
+                            (file-truename directory))))
+            (should (string-prefix-p
+                     (format "%s $ " (abbreviate-file-name directory))
+                     (buffer-substring-no-properties (point-min) (point-max))))))
+      (when (buffer-live-p buffer)
+        (kill-buffer buffer))
+      (delete-directory directory t))))
+
 (ert-deftest brush-mode-entry-counts-sessions ()
   "`brush' names each fresh buffer from the global counter."
   (let ((brush--session-counter 0)

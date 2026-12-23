@@ -13,6 +13,7 @@
 
 use std::{
     io::Write as _,
+    path::PathBuf,
     sync::{Arc, Mutex},
 };
 
@@ -210,20 +211,23 @@ impl<SE: brush_core::ShellExtensions> Builtin<SE> for BlockedBuiltin {
     }
 }
 
-async fn build_shell() -> std::result::Result<(BrushShell, Arc<Mutex<Vec<i32>>>), brush_core::Error>
-{
+async fn build_shell(
+    directory: Option<PathBuf>,
+) -> std::result::Result<(BrushShell, Arc<Mutex<Vec<i32>>>), brush_core::Error> {
     let groups = Arc::new(Mutex::new(Vec::new()));
     let launcher = ProcessGroupLauncher::new(Arc::clone(&groups));
     let mut builtins = brush_builtins::default_builtins::<BrushExtensions>(BuiltinSet::BashMode);
     for name in BLOCKED_BUILTINS {
         builtins.insert((*name).to_owned(), Registration::of::<BlockedBuiltin>());
     }
+    let working_dir = directory.map_or_else(std::env::current_dir, Ok)?;
     let shell = Shell::builder_with_extensions::<BrushExtensions>()
         .builtins(builtins)
         .process_launcher(launcher)
         .kill_external_commands_on_drop(true)
         .profile(ProfileLoadBehavior::Skip)
         .rc(RcLoadBehavior::Skip)
+        .working_dir(working_dir)
         .build()
         .await?;
     Ok((shell, groups))
@@ -295,9 +299,7 @@ async fn run_job(
     }
 }
 
-/// Start a clean non-interactive shell session and return its handle.
-#[defun(user_ptr)]
-fn session_start() -> Result<SessionHandle> {
+fn start_session(directory: Option<String>) -> Result<SessionHandle> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .thread_name("brush-module")
@@ -309,7 +311,7 @@ fn session_start() -> Result<SessionHandle> {
         emacs::Error::msg(format!("failed to restore Emacs signal handlers: {err}"))
     })?;
     let (shell, groups) = runtime
-        .block_on(build_shell())
+        .block_on(build_shell(directory.map(PathBuf::from)))
         .map_err(|err| emacs::Error::msg(format!("failed to start brush shell: {err}")))?;
     Ok(SessionHandle {
         session: Some(ActiveSession {
@@ -319,6 +321,20 @@ fn session_start() -> Result<SessionHandle> {
             groups,
         }),
     })
+}
+
+/// Start a clean non-interactive shell session and return its handle.
+#[defun(user_ptr)]
+fn session_start() -> Result<SessionHandle> {
+    start_session(None)
+}
+
+/// Start a clean non-interactive shell session in DIRECTORY and return its handle.
+///
+/// When DIRECTORY is nil, the shell starts in the process working directory.
+#[defun(user_ptr)]
+fn session_start_in(directory: Option<String>) -> Result<SessionHandle> {
+    start_session(directory)
 }
 
 /// Run shell source COMMAND in SESSION and return (STDOUT STDERR STATUS EXITED).
