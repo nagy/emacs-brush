@@ -374,7 +374,9 @@ parent face."
   (let ((cwd (and brush-mode--session
                   (brush-session-cwd brush-mode--session))))
     (if (and (stringp cwd) (not (string-empty-p cwd)))
-        (format "%s $ " (abbreviate-file-name cwd))
+        (concat (propertize (abbreviate-file-name cwd)
+                            'face 'dired-directory)
+                " $ ")
       "$ ")))
 
 (defun brush-mode--cancel-paint-timer ()
