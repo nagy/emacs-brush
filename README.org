@@ -68,7 +68,8 @@ A zero status uses the ~success~ face and a non-zero status uses the ~error~ fac
 (brush)
 #+end_src
 
-The table has an editable prompt at the end of the buffer, showing the shell's working directory, a space and ~$~ followed by a space.
+The table has an editable prompt at the end of the buffer from ~list-mode-prompt~, showing the shell's working directory, a space and ~$~ followed by a space.
+Brush supplies the prompt prefix, submit action, command history entries and the ended state.
 When output arrives while point is on the prompt, the window scrolls to keep the prompt at the bottom.
 Point on the prompt edits normally; point in the table uses the ~list-mode~ keys.
 ~RET~ submits the prompt command, clears the input for the next command and keeps running commands in a FIFO queue.

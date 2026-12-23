@@ -32,7 +32,8 @@
 ;; the table keys of `list-mode-evil': TAB toggles output, RET visits
 ;; or recalls the command, d opens details, o visits in another
 ;; window, and the zo/zc/za/zR/zM keys expand and collapse output.
-;; On the prompt line, RET submits the command in normal state too.
+;; On the prompt line, RET submits the command in normal state too,
+;; through the prompt module of `list-mode'.
 ;; G also scrolls its target line to the bottom of the window; other
 ;; evil motions stay untouched.  `brush-mode' turns off
 ;; `list-mode-evil-mode' in its own buffers, because this layer owns
@@ -51,6 +52,7 @@
 (declare-function evil-scroll-line-to-bottom "evil-commands" (count))
 (declare-function evil-set-command-properties "evil-common" (command &rest properties))
 (declare-function list-mode-evil-mode "list-mode-evil" (&optional arg))
+(declare-function list-mode-prompt-submit "list-mode-prompt" ())
 
 (unless (fboundp 'evil-define-minor-mode-key)
   (require 'evil))
@@ -70,8 +72,8 @@
                              :repeat 'motion
                              :keep-visual t)
 
-(evil-define-minor-mode-key 'normal 'brush-prompt-local-mode
-                            (kbd "RET") #'brush-submit)
+(evil-define-minor-mode-key 'normal 'list-mode-prompt-local-mode
+                            (kbd "RET") #'list-mode-prompt-submit)
 
 (defvar brush-evil-keys
   '(([remap evil-goto-line] . brush-evil-goto-line)

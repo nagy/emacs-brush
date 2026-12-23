@@ -41,14 +41,12 @@
     (should brush-evil-local-mode)
     (should-not (bound-and-true-p list-mode-evil-mode))
     (should (evil-normal-state-p))
-    (should (eq (key-binding (kbd "RET")) 'brush-submit))
+    (should (eq (key-binding (kbd "RET")) 'list-mode-prompt-submit))
     (run-hooks 'post-command-hook)
     (should (evil-normal-state-p))
     (evil-insert-state)
     (run-hooks 'post-command-hook)
-    (should (evil-insert-state-p))
-    (should (eq (key-binding (kbd "RET")) 'brush-submit))
-    (should (eq (key-binding "a") 'brush-prompt-self-insert))))
+    (should (evil-insert-state-p))))
 
 (ert-deftest brush-evil-commands-declare-their-modes ()
   "The evil layer hides its internal mode and annotates its global mode."
@@ -58,12 +56,12 @@
 (ert-deftest brush-evil-table-normal-state-keys ()
   "The normal state mirrors the table keys and adds brush cancel."
   (brush-evil-test--with-buffer
-    (brush-mode--set-prompt-input "echo hi")
-    (brush-submit)
+    (list-mode-prompt-set-input "echo hi")
+    (list-mode-prompt-submit)
     (should (brush-evil-test--wait
              (lambda () (not (brush-session-busy-p brush-mode--session)))))
     (goto-char (point-min))
-    (brush-mode--post-command)
+    (run-hooks 'post-command-hook)
     (should (evil-normal-state-p))
     (should (eq (key-binding (kbd "TAB")) 'list-mode-toggle-row))
     (should (eq (key-binding (kbd "RET")) 'list-mode-visit-row))
@@ -106,16 +104,16 @@
 (ert-deftest brush-evil-recall-keeps-state-at-prompt ()
   "Visiting an execution row recalls it without switching state."
   (brush-evil-test--with-buffer
-    (brush-mode--set-prompt-input "echo hi")
-    (brush-submit)
+    (list-mode-prompt-set-input "echo hi")
+    (list-mode-prompt-submit)
     (should (brush-evil-test--wait
              (lambda () (not (brush-session-busy-p brush-mode--session)))))
     (goto-char (point-min))
     (should (evil-normal-state-p))
     (call-interactively #'list-mode-visit-row)
-    (should (equal (brush-mode--prompt-input) "echo hi"))
+    (should (equal (list-mode-prompt-input) "echo hi"))
     (run-hooks 'post-command-hook)
-    (should (brush-mode--in-prompt-p))
+    (should (list-mode-prompt-in-prompt-p))
     (should (evil-normal-state-p))))
 
 (ert-deftest brush-evil-auto-enable-nil-keeps-parent-off ()

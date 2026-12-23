@@ -7,7 +7,7 @@
 ;; Created: December 22, 2026
 ;; Version: 0.1.0
 ;; Homepage: https://github.com/nagy/emacs-brush
-;; Package-Requires: ((emacs "31.1") (list-mode "0.1.0"))
+;; Package-Requires: ((emacs "31.1") (list-mode "0.2.0"))
 ;; SPDX-License-Identifier: AGPL-3.0-or-later
 ;; Keywords: tools
 
