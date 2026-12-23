@@ -334,6 +334,62 @@
       (brush-session-close session)
       (delete-directory directory t))))
 
+(ert-deftest brush-test-chdir-changes-cwd ()
+  "`brush-session-chdir' updates the cached and shell working directory."
+  (let* ((directory (make-temp-file "brush-test-chdir-" t))
+         (session (brush-session-start)))
+    (unwind-protect
+        (progn
+          (should (equal (brush-session-chdir session directory)
+                         (brush-session-cwd session)))
+          (should (equal (file-name-as-directory
+                          (file-truename (brush-session-cwd session)))
+                         (file-name-as-directory
+                          (file-truename directory))))
+          (should (equal (string-trim
+                          (map-elt (brush-session-run session "pwd") 'stdout))
+                         (file-truename directory)))
+          (should-error (brush-session-chdir session "/nonexistent/brush-path"))
+          (should (equal (file-name-as-directory
+                          (file-truename (brush-session-cwd session)))
+                         (file-name-as-directory
+                          (file-truename directory)))))
+      (brush-session-close session)
+      (delete-directory directory t))))
+
+(ert-deftest brush-test-chdir-keeps-cache-in-sync-on-partial-error ()
+  "A failed OLDPWD update still refreshes the cached cwd."
+  (let* ((directory (make-temp-file "brush-test-chdir-partial-" t))
+         (session (brush-session-start)))
+    (unwind-protect
+        (progn
+          (brush-session-run session "readonly OLDPWD")
+          (should-error (brush-session-chdir session directory))
+          (should (equal (file-name-as-directory
+                          (file-truename (brush-session-cwd session)))
+                         (file-name-as-directory
+                          (file-truename directory))))
+          (should (equal (string-trim
+                          (map-elt (brush-session-run session "pwd") 'stdout))
+                         (file-truename directory))))
+      (brush-session-close session)
+      (delete-directory directory t))))
+
+(ert-deftest brush-test-chdir-rejects-closed-and-busy ()
+  "Changing directory needs an open idle session."
+  (let ((session (brush-session-start)))
+    (unwind-protect
+        (progn
+          (brush-session-run-async session "sleep 5" #'ignore)
+          (should-error (brush-session-chdir session "/tmp") :type 'user-error)
+          (should (brush-session-cancel session))
+          (should (brush-test--wait
+                   (lambda () (not (brush-session-busy-p session))))))
+      (brush-session-close session)))
+  (let ((session (brush-session-start)))
+    (brush-session-close session)
+    (should-error (brush-session-chdir session "/tmp") :type 'user-error)))
+
 (ert-deftest brush-test-cwd-follows-commands ()
   "The session working directory follows sync and async cd commands."
   (let ((session (brush-session-start))

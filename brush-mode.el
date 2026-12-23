@@ -401,9 +401,17 @@ parent face."
                              #'brush-mode--paint-later
                              (current-buffer)))))
 
+(defun brush-mode--sync-default-directory ()
+  "Set `default-directory' to the session's working directory."
+  (let ((cwd (and brush-mode--session
+                  (brush-session-cwd brush-mode--session))))
+    (when (and (stringp cwd) (not (string-empty-p cwd)))
+      (setq-local default-directory (file-name-as-directory cwd)))))
+
 (defun brush-mode--refresh ()
   "Render the current session rows and prompt again."
   (unless brush-mode--closing
+    (brush-mode--sync-default-directory)
     (let ((rows (brush-mode--rows)))
       (if (equal rows list-mode-rows)
           (list-mode-reprint)
@@ -435,6 +443,23 @@ parent face."
             (brush-mode--refresh)))))))
 
 ;;; Commands
+
+;;;###autoload
+(defun brush-jump ()
+  "Change the current brush session to its parent directory."
+  (declare (modes brush-mode))
+  (interactive)
+  (unless (derived-mode-p 'brush-mode)
+    (user-error "Not in a brush buffer"))
+  (unless (brush-mode--session-live-p)
+    (user-error "Brush session is closed"))
+  (let ((parent (file-name-parent-directory
+                 (brush-session-cwd brush-mode--session))))
+    (unless parent
+      (user-error "Already at the root directory"))
+    (unwind-protect
+        (brush-session-chdir brush-mode--session parent)
+      (brush-mode--refresh))))
 
 (defun brush-mode--submit-input (command)
   "Submit COMMAND from the prompt to the session."

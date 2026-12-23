@@ -65,6 +65,7 @@
 (declare-function brush-core-session-poll "ext:brush-core" (session))
 (declare-function brush-core-session-cancel "ext:brush-core" (session))
 (declare-function brush-core-session-cwd "ext:brush-core" (session))
+(declare-function brush-core-session-set-cwd "ext:brush-core" (session directory))
 (declare-function brush-core-session-close "ext:brush-core" (session))
 
 (cl-defstruct (brush-execution (:conc-name brush-execution-))
@@ -283,18 +284,30 @@ current buffer's `default-directory'."
            (brush-session-queue session))
        t))
 
-(defun brush--next-id (session)
-  "Return SESSION's next execution id and advance its counter."
-  (let ((id (brush-session-next-id session)))
-    (setf (brush-session-next-id session) (1+ id))
-    id))
-
 (defun brush--update-cwd (session handle)
   "Update SESSION's working directory from native HANDLE."
   (condition-case nil
       (setf (brush-session-cwd session)
             (brush-core-session-cwd handle))
     (error nil)))
+
+(defun brush-session-chdir (session directory)
+  "Change SESSION's working directory to DIRECTORY and return it.
+Signal `user-error' when SESSION is closed or busy."
+  (unless (brush-session-handle session)
+    (user-error "Brush session is closed"))
+  (when (brush-session-busy-p session)
+    (user-error "Brush session is busy"))
+  (unwind-protect
+      (brush-core-session-set-cwd (brush-session-handle session)
+                                  directory)
+    (brush--update-cwd session (brush-session-handle session))))
+
+(defun brush--next-id (session)
+  "Return SESSION's next execution id and advance its counter."
+  (let ((id (brush-session-next-id session)))
+    (setf (brush-session-next-id session) (1+ id))
+    id))
 
 (defun brush--mark-cancelled (execution)
   "Mark EXECUTION as cancelled and record its finish time."

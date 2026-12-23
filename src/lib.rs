@@ -551,6 +551,23 @@ fn session_cwd(session: &mut SessionHandle) -> Result<String> {
     Ok(shell.working_dir().to_string_lossy().into_owned())
 }
 
+/// Change SESSION's working directory to DIRECTORY and return the new directory.
+#[defun]
+fn session_set_cwd(session: &mut SessionHandle, directory: String) -> Result<String> {
+    let active = session
+        .session
+        .as_mut()
+        .ok_or_else(|| emacs::Error::msg("brush session is closed"))?;
+    let shell = active
+        .shell
+        .as_mut()
+        .ok_or_else(|| emacs::Error::msg("brush session is busy"))?;
+    shell
+        .set_working_dir(directory)
+        .map_err(|err| emacs::Error::msg(format!("failed to set working directory: {err}")))?;
+    Ok(shell.working_dir().to_string_lossy().into_owned())
+}
+
 /// Close SESSION's shell and release its native handle.
 ///
 /// Called by `brush-session-close`; the GC finalizer drops the handle the

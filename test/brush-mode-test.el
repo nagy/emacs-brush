@@ -80,7 +80,7 @@
 
 (ert-deftest brush-mode-commands-declare-their-modes ()
   "Brush buffer commands are annotated for `brush-mode'."
-  (dolist (command '(brush-cancel brush-revert))
+  (dolist (command '(brush-cancel brush-revert brush-jump))
     (should (equal (command-modes command) '(brush-mode))))
   (should (commandp 'brush)))
 
@@ -371,6 +371,97 @@
           (funcall callback nil)
           (should (= renders 1))
           (should-not brush-mode--paint-timer))))))
+
+(ert-deftest brush-mode-default-directory-follows-shell-cd ()
+  "The brush buffer's `default-directory' follows shell cd commands."
+  (let ((directory (make-temp-file "brush-mode-shell-cd-" t)))
+    (unwind-protect
+        (brush-mode-test--with-buffer
+          (should-not (equal (file-name-as-directory
+                              (file-truename default-directory))
+                             (file-name-as-directory
+                              (file-truename directory))))
+          (brush-mode-test--submit (format "cd %s" directory))
+          (brush-mode-test--wait-idle)
+          (should (equal (file-name-as-directory
+                          (file-truename default-directory))
+                         (file-name-as-directory
+                          (file-truename directory)))))
+      (delete-directory directory t))))
+
+(ert-deftest brush-mode-jump-goes-to-parent-directory ()
+  "`brush-jump' changes the session to its parent and refreshes the prompt."
+  (let* ((root (make-temp-file "brush-mode-jump-" t))
+         (child (expand-file-name "child" root)))
+    (unwind-protect
+        (progn
+          (make-directory child)
+          (let ((default-directory (file-name-as-directory child)))
+            (brush-mode-test--with-buffer
+              (let ((session brush-mode--session))
+                (call-interactively #'brush-jump)
+                (should (equal
+                         (file-name-as-directory
+                          (file-truename (brush-session-cwd session)))
+                         (file-name-as-directory (file-truename root))))
+                (should (= (seq-length session) 0))
+                (should (equal (file-name-as-directory
+                                (file-truename default-directory))
+                               (file-name-as-directory
+                                (file-truename root))))
+                (should (string-prefix-p
+                         (format "%s $ " (abbreviate-file-name
+                                            (brush-session-cwd session)))
+                         (buffer-substring-no-properties
+                          (point-min) (point-max))))
+                (brush-mode-test--submit "pwd")
+                (brush-mode-test--wait-idle)
+                (should (equal (string-trim
+                                (brush-execution-stdout
+                                 (brush-execution-row-execution
+                                  (car list-mode-rows))))
+                               (directory-file-name
+                                (file-truename root))))))))
+      (delete-directory root t))))
+
+(ert-deftest brush-mode-jump-refreshes-after-partial-error ()
+  "`brush-jump' refreshes the prompt when the native update errors late."
+  (let* ((root (make-temp-file "brush-mode-jump-partial-" t))
+         (child (expand-file-name "child" root)))
+    (unwind-protect
+        (progn
+          (make-directory child)
+          (let ((default-directory (file-name-as-directory child)))
+            (brush-mode-test--with-buffer
+              (brush-session-run brush-mode--session "readonly OLDPWD")
+              (should-error (brush-jump))
+              (should (equal
+                       (directory-file-name
+                        (file-truename
+                         (brush-session-cwd brush-mode--session)))
+                       (directory-file-name (file-truename root))))
+              (should (equal (file-name-as-directory
+                              (file-truename default-directory))
+                             (file-name-as-directory
+                              (file-truename root))))
+              (should (string-suffix-p
+                       (format "%s $ " (abbreviate-file-name
+                                          (brush-session-cwd
+                                           brush-mode--session)))
+                       (buffer-substring-no-properties
+                        (point-min) (point-max)))))))
+      (delete-directory root t))))
+
+(ert-deftest brush-mode-jump-refuses-root-and-closed ()
+  "`brush-jump' signals at the root and when the session ended."
+  (brush-mode-test--with-buffer
+    (brush-session-chdir brush-mode--session "/")
+    (should-error (brush-jump) :type 'user-error)
+    (brush-mode-test--submit "exit")
+    (brush-mode-test--wait-idle)
+    (should-error (brush-jump) :type 'user-error))
+  (with-temp-buffer
+    (should-error (brush-jump) :type 'user-error)))
 
 (ert-deftest brush-mode-starts-in-invoking-directory ()
   "`brush' starts its shell in the invoking buffer's directory."

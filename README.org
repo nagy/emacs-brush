@@ -48,7 +48,7 @@ Commands run one at a time in FIFO order.
 A non-zero exit status is a normal completion, cancellation sets state ~cancelled~, and a launch failure sets state ~error~.
 ~brush-session-run~ signals ~user-error~ while the session is busy.
 ~brush-session-cancel~ cancels the active command and clears the queue; queued callbacks run immediately and the active callback runs when the worker reports the cancellation.
-~brush-session-busy-p~ reports active or queued work, and ~brush-session-cwd~ returns the shell's working directory.
+~brush-session-busy-p~ reports active or queued work, ~brush-session-cwd~ returns the shell's working directory, and ~brush-session-chdir~ changes it without running a shell command.
 
 ~brush-session-close~ releases the native shell handle explicitly.
 Any active or queued async executions become cancelled and receive their callbacks.
@@ -60,6 +60,7 @@ The shell runs inside Emacs, so process-wide builtins (~exec~, ~suspend~, ~kill~
 
 ~M-x brush~ starts a fresh session in a fresh buffer named from one global counter: ~*brush-1*~, ~*brush-2*~, and so on.
 The shell starts in the invoking buffer's ~default-directory~.
+The buffer's ~default-directory~ follows the session's working directory after each change.
 ~brush-mode~ derives from ~list-mode~ and shows each executed command as one expandable row of a tabulated list with ~Time~, ~?~ and ~Command~ columns, oldest first and with no sorting.
 A zero status uses the ~success~ face and a non-zero status uses the ~error~ face.
 
@@ -86,6 +87,7 @@ Output cleanup strips ANSI escapes and control characters, processes carriage re
 The ~exit~ command records its row, cancels queued commands, keeps the table and turns the prompt read-only as ended.
 ~C-x x g~ (~revert-buffer-quick~) resets the buffer through ~revert-buffer-function~: it closes the current session, starts a fresh shell in the same working directory and clears the table, command history and prompt.
 ~M-x brush-revert~ does the same.
+~M-x brush-jump~ changes the session to its parent directory and refreshes the prompt.
 Killing the buffer closes the session and cancels active and queued commands, invoking pending callbacks.
 Reopening a new ~M-x brush~ starts another session and advances the counter.
 

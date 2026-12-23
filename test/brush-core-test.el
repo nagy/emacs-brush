@@ -21,6 +21,7 @@
 (declare-function brush-core-session-poll "ext:brush-core" (session))
 (declare-function brush-core-session-cancel "ext:brush-core" (session))
 (declare-function brush-core-session-cwd "ext:brush-core" (session))
+(declare-function brush-core-session-set-cwd "ext:brush-core" (session directory))
 (declare-function brush-core-session-close "ext:brush-core" (session))
 
 (defun brush-core-test--poll (session)
@@ -75,7 +76,34 @@
   "Running a closed raw handle signals an error."
   (let ((session (brush-core-session-start)))
     (brush-core-session-close session)
-    (should-error (brush-core-session-run session "echo hello"))))
+    (should-error (brush-core-session-run session "echo hello"))
+    (should-error (brush-core-session-set-cwd session "/tmp"))))
+
+(ert-deftest brush-core-test-set-cwd ()
+  "Changing the working directory updates the shell's cwd and PWD."
+  (let* ((directory (make-temp-file "brush-core-set-cwd-" t))
+         (session (brush-core-session-start)))
+    (unwind-protect
+        (let ((cwd (brush-core-session-set-cwd session directory)))
+          (should (equal (file-name-as-directory (file-truename cwd))
+                         (file-name-as-directory
+                          (file-truename directory))))
+          (should (equal (nth 0 (brush-core-session-run session "echo $PWD"))
+                         (format "%s\n" cwd))))
+      (brush-core-session-close session)
+      (delete-directory directory t))))
+
+(ert-deftest brush-core-test-set-cwd-rejects-invalid-path ()
+  "Changing to a missing path leaves the working directory alone."
+  (let ((session (brush-core-session-start))
+        (cwd nil))
+    (unwind-protect
+        (progn
+          (setq cwd (brush-core-session-cwd session))
+          (should-error (brush-core-session-set-cwd
+                         session "/nonexistent/brush-path"))
+          (should (equal (brush-core-session-cwd session) cwd)))
+      (brush-core-session-close session))))
 
 (ert-deftest brush-core-test-notifier-pipe ()
   "An async worker writes to the session's notification pipe."
