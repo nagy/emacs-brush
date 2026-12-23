@@ -41,6 +41,7 @@
     (should brush-evil-local-mode)
     (should-not (bound-and-true-p list-mode-evil-mode))
     (should (evil-normal-state-p))
+    (should (eq (key-binding (kbd "RET")) 'brush-submit))
     (run-hooks 'post-command-hook)
     (should (evil-normal-state-p))
     (evil-insert-state)
@@ -62,6 +63,7 @@
     (should (brush-evil-test--wait
              (lambda () (not (brush-session-busy-p brush-mode--session)))))
     (goto-char (point-min))
+    (brush-mode--post-command)
     (should (evil-normal-state-p))
     (should (eq (key-binding (kbd "TAB")) 'list-mode-toggle-row))
     (should (eq (key-binding (kbd "RET")) 'list-mode-visit-row))
