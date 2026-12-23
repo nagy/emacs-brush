@@ -75,7 +75,31 @@
     (should (eq (key-binding (kbd "zM")) 'list-mode-collapse-all))
     (should (eq (key-binding (kbd "C-c C-c")) 'brush-cancel))
     (should (eq (key-binding (kbd "j")) 'evil-next-line))
-    (should (eq (key-binding (kbd "k")) 'evil-previous-line))))
+    (should (eq (key-binding (kbd "k")) 'evil-previous-line))
+    (should (eq (key-binding (kbd "G")) 'brush-evil-goto-line))))
+
+(ert-deftest brush-evil-goto-line-scrolls-to-bottom ()
+  "Remapped `G' goes to the target line and scrolls it to the bottom."
+  (brush-evil-test--with-buffer
+    (insert "one\ntwo\nthree\nfour")
+    (goto-char (point-min))
+    (let ((scrolled-at nil))
+      (cl-letf (((symbol-function 'evil-scroll-line-to-bottom)
+                 (lambda (&optional _count)
+                   (setq scrolled-at (line-number-at-pos)))))
+        (call-interactively #'brush-evil-goto-line)
+        (should (= (line-number-at-pos) 4))
+        (should (= scrolled-at 4))))
+    (let (count scrolled-at)
+      (cl-letf (((symbol-function 'evil-goto-line)
+                 (lambda (arg) (setq count arg)))
+                ((symbol-function 'evil-scroll-line-to-bottom)
+                 (lambda (&optional _count)
+                   (setq scrolled-at t))))
+        (let ((current-prefix-arg 2))
+          (call-interactively #'brush-evil-goto-line))
+        (should (= count 2))
+        (should scrolled-at)))))
 
 (ert-deftest brush-evil-recall-keeps-state-at-prompt ()
   "Visiting an execution row recalls it without switching state."

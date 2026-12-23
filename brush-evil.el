@@ -32,7 +32,8 @@
 ;; the table keys of `list-mode-evil': TAB toggles output, RET visits
 ;; or recalls the command, d opens details, o visits in another
 ;; window, and the zo/zc/za/zR/zM keys expand and collapse output.
-;; Evil motions stay untouched.  `brush-mode' turns off
+;; G also scrolls its target line to the bottom of the window; other
+;; evil motions stay untouched.  `brush-mode' turns off
 ;; `list-mode-evil-mode' in its own buffers, because this layer owns
 ;; both the table and prompt bindings.
 ;;
@@ -45,6 +46,9 @@
 ;;; Code:
 
 (declare-function evil-define-minor-mode-key "evil" (state mode key def))
+(declare-function evil-goto-line "evil-commands" (count))
+(declare-function evil-scroll-line-to-bottom "evil-commands" (count))
+(declare-function evil-set-command-properties "evil-common" (command &rest properties))
 (declare-function list-mode-evil-mode "list-mode-evil" (&optional arg))
 
 (unless (fboundp 'evil-define-minor-mode-key)
@@ -52,8 +56,22 @@
 
 (require 'brush-mode)
 
+(defun brush-evil-goto-line (count)
+  "Go to line COUNT and scroll that line to the bottom of the window."
+  (interactive (list (when current-prefix-arg
+                       (prefix-numeric-value current-prefix-arg))))
+  (evil-goto-line count)
+  (evil-scroll-line-to-bottom nil))
+
+(evil-set-command-properties 'brush-evil-goto-line
+                             :jump t
+                             :type 'line
+                             :repeat 'motion
+                             :keep-visual t)
+
 (defvar brush-evil-keys
-  '(([remap evil-ret] . list-mode-visit-row)
+  '(([remap evil-goto-line] . brush-evil-goto-line)
+    ([remap evil-ret] . list-mode-visit-row)
     ([remap evil-open-below] . list-mode-visit-row-other-window)
     ([remap evil-change-whole-line] . list-mode-sort)
     ("d" . list-mode-show-detail)
