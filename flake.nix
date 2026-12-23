@@ -15,6 +15,7 @@
     emacs-list-mode = {
       url = "github:nagy/emacs-list-mode";
       inputs.nixpkgs.follows = "nixpkgs";
+      inputs.common.follows = "common";
     };
   };
 

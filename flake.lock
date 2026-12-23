@@ -15,21 +15,6 @@
         "type": "github"
       }
     },
-    "common_2": {
-      "locked": {
-        "lastModified": 1795908002,
-        "narHash": "sha256-saQjm7c/7VxCmjPnCdGf1H/B1NOYMEUH5zJaMjPTihw=",
-        "owner": "nagy",
-        "repo": "common",
-        "rev": "c3531cd90f7ce3bcb60cf473dde94baf6de58f50",
-        "type": "github"
-      },
-      "original": {
-        "owner": "nagy",
-        "repo": "common",
-        "type": "github"
-      }
-    },
     "crane": {
       "locked": {
         "lastModified": 1796168165,
@@ -47,7 +32,9 @@
     },
     "emacs-list-mode": {
       "inputs": {
-        "common": "common_2",
+        "common": [
+          "common"
+        ],
         "flake-parts": "flake-parts",
         "nixpkgs": [
           "nixpkgs"
