@@ -458,6 +458,17 @@ prompt is no longer editable."
                               (min (point-max) (+ input-start offset))
                             (point-max)))))))
 
+(defun brush-mode--recenter-prompt-windows (start)
+  "Put the prompt at the bottom of windows whose point is on it.
+START is the beginning of the prompt line."
+  (dolist (window (get-buffer-window-list (current-buffer) nil t))
+    (let ((position (if (eq window (selected-window))
+                        (point)
+                      (window-point window))))
+      (when (>= position start)
+        (with-selected-window window
+          (recenter -1))))))
+
 (defun brush-mode--render-prompt ()
   "Insert the prompt at the end of the rendered table."
   (let* ((inhibit-read-only t)
@@ -504,7 +515,9 @@ prompt is no longer editable."
         (if was-active
             (goto-char (point-max))
           (goto-char saved-point))
-        (brush-mode--restore-window-prompt-points nil)))))
+        (brush-mode--restore-window-prompt-points nil))
+      (when was-active
+        (brush-mode--recenter-prompt-windows start)))))
 
 (defun brush-mode--refresh ()
   "Render the current session rows and prompt again."

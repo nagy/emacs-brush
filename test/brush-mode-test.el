@@ -188,6 +188,26 @@
           (when (buffer-live-p other-buffer)
             (kill-buffer other-buffer)))))))
 
+(ert-deftest brush-mode-refresh-scrolls-prompt-to-bottom ()
+  "A refresh with point on the prompt shows it at the window bottom."
+  (let ((list-mode-evil-auto-enable nil)
+        (brush-evil-auto-enable nil))
+    (save-window-excursion
+      (delete-other-windows)
+      (let ((buffer (generate-new-buffer "*brush-scroll-test*")))
+        (unwind-protect
+            (progn
+              (switch-to-buffer buffer)
+              (brush-mode)
+              (brush-mode-test--submit "seq 1 100")
+              (brush-mode-test--wait-idle)
+              (should (brush-mode--in-prompt-p))
+              (should (= (1+ (- (line-number-at-pos (point))
+                                (line-number-at-pos (window-start))))
+                         (window-body-height))))
+          (when (buffer-live-p buffer)
+            (kill-buffer buffer)))))))
+
 (ert-deftest brush-mode-cleans-ansi-cr-tabs-and-controls ()
   "Output cleanup removes escapes, overwrites carriage returns and expands tabs."
   (let ((tab-width 8))
