@@ -68,6 +68,7 @@ A zero status uses the ~success~ face and a non-zero status uses the ~error~ fac
 (brush)
 #+end_src
 
+A refresh reuses each execution's row object and ~list-mode~ replaces only the changed suffix, so completed commands keep their printed rows while later commands run.
 The table has an editable prompt at the end of the buffer from ~list-mode-prompt~, showing the shell's working directory, a space and ~$~ followed by a space.
 Brush supplies the prompt prefix, submit action, command history entries and the ended state.
 When output arrives while point is on the prompt, the window scrolls to keep the prompt at the bottom.

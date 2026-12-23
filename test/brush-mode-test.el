@@ -303,6 +303,72 @@
         (when (buffer-live-p buffer)
           (kill-buffer buffer))))))
 
+(ert-deftest brush-mode-refresh-reuses-execution-rows ()
+  "A refresh keeps existing execution rows and their child rows."
+  (brush-mode-test--with-buffer
+    (brush-mode-test--submit "echo one")
+    (brush-mode-test--wait-idle)
+    (let* ((row (car list-mode-rows))
+           (children (list-row-child-rows row)))
+      (brush-mode-test--submit "echo two")
+      (brush-mode-test--wait-idle)
+      (let ((rows list-mode-rows))
+        (should (= (length rows) 2))
+        (should (eq (car rows) row))
+        (should (list-row-expanded row))
+        (should (eq (list-row-child-rows row) children))))))
+
+(ert-deftest brush-mode-refresh-recomputes-children-on-limit-change ()
+  "Changing the output limit rebuilds the cached child rows."
+  (let ((brush-output-line-limit 2))
+    (brush-mode-test--with-buffer
+      (brush-mode-test--submit "seq 1 5")
+      (brush-mode-test--wait-idle)
+      (let ((row (car list-mode-rows)))
+        (should (= (length (list-row-child-rows row)) 3))
+        (let ((brush-output-line-limit nil))
+          (brush-mode--refresh)
+          (let ((new-row (car list-mode-rows)))
+            (should (= (length (list-row-child-rows new-row)) 5))
+            (should (list-row-expanded new-row))))))))
+
+(ert-deftest brush-mode-empty-output-prepares-once ()
+  "A completed command with no output parses its child rows once."
+  (brush-mode-test--with-buffer
+    (let ((calls 0)
+          (original (symbol-function 'brush-mode--output-rows)))
+      (cl-letf (((symbol-function 'brush-mode--output-rows)
+                 (lambda (execution)
+                   (setq calls (1+ calls))
+                   (funcall original execution))))
+        (brush-mode-test--submit "true")
+        (brush-mode-test--wait-idle)
+        (let ((before calls))
+          (brush-mode--refresh)
+          (should (= calls before)))))))
+
+(ert-deftest brush-mode-busy-completion-defers-refresh ()
+  "A completion callback waits while the session still has work."
+  (let ((brush-mode--paint-delay 60))
+    (brush-mode-test--with-buffer
+      (let ((renders 0)
+            (session brush-mode--session)
+            (callback nil))
+        (cl-letf (((symbol-function 'brush-mode--refresh)
+                   (lambda () (setq renders (1+ renders)))))
+          (setq callback (brush-mode--run-callback (current-buffer)))
+          (setf (brush-session-queue session) (list 'pending))
+          (unwind-protect
+              (progn
+                (funcall callback nil)
+                (should (= renders 0))
+                (should brush-mode--paint-timer))
+            (setf (brush-session-queue session) nil)
+            (brush-mode--cancel-paint-timer))
+          (funcall callback nil)
+          (should (= renders 1))
+          (should-not brush-mode--paint-timer))))))
+
 (ert-deftest brush-mode-starts-in-invoking-directory ()
   "`brush' starts its shell in the invoking buffer's directory."
   (let ((directory (make-temp-file "brush-mode-start-" t))

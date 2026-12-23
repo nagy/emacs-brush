@@ -192,6 +192,15 @@ parent face."
 (defvar-local brush-mode--auto-expanded (make-hash-table :test #'eql)
   "Execution ids that already received their initial auto-expansion.")
 
+(defvar-local brush-mode--row-cache (make-hash-table :test #'eql)
+  "Hash table mapping an execution id to its reusable row object.")
+
+(defvar-local brush-mode--children-ready (make-hash-table :test #'eql)
+  "Execution ids whose child-row preparation already ran.")
+
+(defvar-local brush-mode--row-cache-settings nil
+  "Output settings that the row cache was built with.")
+
 (defvar-local brush-mode--closing nil
   "Non-nil while the brush buffer is being killed.")
 
@@ -313,30 +322,44 @@ parent face."
       '(("Time" . shadow) ("Command" . error))
     '(("Time" . shadow))))
 
+(defun brush-mode--sync-execution-row (row execution)
+  "Give ROW the child rows and initial expansion of EXECUTION."
+  (let ((id (brush-execution-id execution)))
+    (when (and (eq (brush-execution-state execution) 'done)
+               (not (gethash id brush-mode--children-ready)))
+      (puthash id t brush-mode--children-ready)
+      (let ((children (brush-mode--output-rows execution)))
+        (when children
+          (setf (list-row-child-rows row) children
+                (list-row-expandable row) t)
+          (unless (gethash id brush-mode--auto-expanded)
+            (puthash id t brush-mode--auto-expanded)
+            (setf (list-row-expanded row) t))))))
+  row)
+
 (defun brush-mode--execution-row (execution)
-  "Return a fresh row object for EXECUTION."
-  (let* ((children
-          (and (eq (brush-execution-state execution) 'done)
-               (brush-mode--output-rows execution)))
-         (id (brush-execution-id execution))
-         (row (brush-execution-row-create
-               :key id
-               :execution execution
-               :expandable (and children t)
-               :child-rows children)))
-    (when (and children
-               (not (gethash id brush-mode--auto-expanded)))
-      (puthash id t brush-mode--auto-expanded)
-      (setf (list-row-expanded row) t))
-    row))
+  "Return the cached row object for EXECUTION."
+  (let* ((id (brush-execution-id execution))
+         (row (gethash id brush-mode--row-cache)))
+    (unless row
+      (setq row (brush-execution-row-create
+                 :key id
+                 :execution execution))
+      (puthash id row brush-mode--row-cache))
+    (brush-mode--sync-execution-row row execution)))
 
 (defun brush-mode--rows ()
   "Return the top-level table rows of the current session."
-  (let ((rows nil))
-    (when brush-mode--session
-      (dolist (execution (brush-session-executions brush-mode--session))
-        (push (brush-mode--execution-row execution) rows)))
-    (nreverse rows)))
+  (let ((settings (list brush-output-line-limit tab-width)))
+    (unless (equal settings brush-mode--row-cache-settings)
+      (setq-local brush-mode--row-cache-settings settings)
+      (setq-local brush-mode--row-cache (make-hash-table :test #'eql))
+      (setq-local brush-mode--children-ready (make-hash-table :test #'eql)))
+    (let ((rows nil))
+      (when brush-mode--session
+        (dolist (execution (brush-session-executions brush-mode--session))
+          (push (brush-mode--execution-row execution) rows)))
+      (nreverse rows))))
 
 ;;; Prompt
 
@@ -404,8 +427,10 @@ parent face."
     (when (buffer-live-p buffer)
       (with-current-buffer buffer
         (unless brush-mode--closing
-          (brush-mode--cancel-paint-timer)
-          (brush-mode--refresh))))))
+          (if (brush-session-busy-p brush-mode--session)
+              (brush-mode--schedule-paint)
+            (brush-mode--cancel-paint-timer)
+            (brush-mode--refresh)))))))
 
 ;;; Commands
 
@@ -451,6 +476,9 @@ and clears the table, command history and prompt."
         (brush-session-close old)))
     (setq-local brush-mode--session session)
     (setq-local brush-mode--auto-expanded (make-hash-table :test #'eql))
+    (setq-local brush-mode--row-cache (make-hash-table :test #'eql))
+    (setq-local brush-mode--children-ready (make-hash-table :test #'eql))
+    (setq-local brush-mode--row-cache-settings nil)
     (list-mode-prompt-clear-history)
     (brush-mode--refresh)
     (list-mode-prompt-set-input "")
@@ -492,6 +520,9 @@ keymaps.
   (setq-local revert-buffer-function #'brush-revert)
   (setq-local brush-mode--session (brush-session-start default-directory))
   (setq-local brush-mode--auto-expanded (make-hash-table :test #'eql))
+  (setq-local brush-mode--row-cache (make-hash-table :test #'eql))
+  (setq-local brush-mode--children-ready (make-hash-table :test #'eql))
+  (setq-local brush-mode--row-cache-settings nil)
   (setq-local brush-mode--closing nil)
   (setq-local brush-mode--paint-timer nil)
   ;; The parent hook runs after the body, so the brush hook disables
