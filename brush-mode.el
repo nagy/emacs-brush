@@ -236,7 +236,7 @@ parent face."
      (t ""))))
 
 (defun brush-mode--execution-status-text (execution)
-  "Return the Status cell text of EXECUTION."
+  "Return the `?' cell text of EXECUTION."
   (let ((state (brush-execution-state execution))
         (status (brush-execution-status execution)))
     (pcase state
@@ -283,25 +283,25 @@ parent face."
   "Return the table cells of EXECUTION ROW."
   (let ((execution (brush-execution-row-execution row)))
     (vector (brush--execution-time execution)
+            (brush-mode--execution-status-text execution)
             (brush-mode--command-display
-             (brush-execution-command execution))
-            (brush-mode--execution-status-text execution))))
+             (brush-execution-command execution)))))
 
 (cl-defmethod list-row-children ((row brush-execution-row))
   "Return the output child rows of EXECUTION ROW."
   (brush-mode--output-rows (brush-execution-row-execution row)))
 
 (cl-defmethod list-row-cell-faces ((row brush-execution-row))
-  "Return the status face of EXECUTION ROW."
+  "Return the `?' cell face of EXECUTION ROW."
   (let ((execution (brush-execution-row-execution row)))
     (pcase (brush-execution-state execution)
-      ('error '(("Status" . error)))
-      ('cancelled '(("Status" . warning)))
-      ('done (if (and (numberp (brush-execution-status execution))
-                      (/= (brush-execution-status execution) 0))
-                 '(("Status" . error))
-               nil))
-      ((or 'queued 'running) '(("Status" . shadow)))
+      ('error '(("?" . error)))
+      ('cancelled '(("?" . warning)))
+      ('done (when (numberp (brush-execution-status execution))
+               (if (= (brush-execution-status execution) 0)
+                   '(("?" . success))
+                 '(("?" . error)))))
+      ((or 'queued 'running) '(("?" . shadow)))
       (_ nil))))
 
 (cl-defmethod list-row-visit ((row brush-execution-row))
@@ -330,8 +330,8 @@ parent face."
 (cl-defmethod list-row-cells ((row brush-output-row) _columns)
   "Return the table cells of OUTPUT ROW."
   (vector (brush-output-row-stream row)
-          (brush-output-row-text row)
-          ""))
+          ""
+          (brush-output-row-text row)))
 
 (cl-defmethod list-row-cell-faces ((row brush-output-row))
   "Return the faces of OUTPUT ROW."
@@ -703,7 +703,7 @@ START is the beginning of the prompt line."
 (define-derived-mode brush-mode list-mode "Brush"
   "Major mode for a brush shell session.
 
-The table shows one row per command with Time, Command and Status
+The table shows one row per command with Time, ?, and Command
 columns.  A completed command expands into its stdout and stderr
 lines.  An editable prompt at the end of the buffer submits shell
 commands with RET; the prompt and table use position-sensitive
@@ -714,9 +714,9 @@ keymaps.
   :interactive nil
   (setq-local buffer-read-only nil)
   (setq-local list-mode-columns
-              [("Time" 8 nil :face brush-date)
-               ("Command" 0 nil)
-               ("Status" 9 nil)])
+              (vector '("Time" 8 nil :face brush-date)
+                      (list (propertize "?" 'help-echo "Status") 1 nil)
+                      '("Command" 0 nil)))
   (setq-local list-mode-default-sort-key nil)
   (setq-local list-mode-refresh-function #'brush-mode--refresh)
   (setq-local brush-mode--session (brush-session-start))

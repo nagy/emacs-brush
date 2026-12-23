@@ -53,10 +53,16 @@
     (should (derived-mode-p 'list-mode))
     (should-not buffer-read-only)
     (should (equal (mapcar #'car list-mode-columns)
-                   '("Time" "Command" "Status")))
+                   '("Time" "?" "Command")))
+    (should (= (nth 1 (aref list-mode-columns 1)) 1))
     (should (eq (plist-get (nthcdr 3 (aref list-mode-columns 0)) :face)
                 'brush-date))
     (should (eq (face-attribute 'brush-date :inherit) 'org-date))
+    (let ((header (car (last header-line-format))))
+      (should (equal (get-text-property (string-search "?" header)
+                                        'help-echo
+                                        header)
+                     "Status")))
     (should (string-suffix-p "$ " (buffer-string)))
     (should (brush-mode--in-prompt-p))
     (should cursor-intangible-mode)
@@ -121,14 +127,17 @@
       (should (equal (brush-mode-test--cells row)
                      (list (format-time-string "%H:%M:%S"
                                               (brush-execution-started execution))
-                           "echo hi" "0")))
+                           "0" "echo hi")))
+      (should (equal (list-row-cell-faces row) '(("?" . success))))
       (should (list-row-expanded row))
       (should (equal (mapcar #'brush-output-row-stream
                              (list-row-child-rows row))
                      '("stdout")))
       (should (equal (mapcar #'brush-output-row-text
                              (list-row-child-rows row))
-                     '("hi"))))
+                     '("hi")))
+      (should (equal (brush-mode-test--cells (car (list-row-child-rows row)))
+                     '("stdout" "" "hi"))))
     (should (= (length (list-mode-visible-rows)) 2))
     (should (brush-mode--in-prompt-p))
     (goto-char (point-min))
@@ -292,7 +301,20 @@
                             "%H:%M:%S"
                             (brush-execution-started
                              (brush-execution-row-execution last-row)))
-                           "echo after" "0"))))))
+                           "0" "echo after"))))))
+
+(ert-deftest brush-mode-status-face-follows-exit-code ()
+  "Zero status uses the success face and non-zero status uses error."
+  (brush-mode-test--with-buffer
+    (brush-mode-test--submit "true")
+    (brush-mode-test--wait-idle)
+    (should (equal (list-row-cell-faces (car list-mode-rows))
+                   '(("?" . success))))
+    (brush-mode-test--submit "false")
+    (brush-mode-test--wait-idle)
+    (let ((row (car (last list-mode-rows))))
+      (should (equal (list-row-cell-faces row) '(("?" . error))))
+      (should (equal (nth 1 (brush-mode-test--cells row)) "1")))))
 
 (ert-deftest brush-mode-exit-disables-prompt ()
   "An exit command keeps the table and turns the prompt read-only."

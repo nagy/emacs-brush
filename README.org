@@ -58,7 +58,8 @@ The shell runs inside Emacs, so process-wide builtins (~exec~, ~suspend~, ~kill~
 * Major mode
 
 ~M-x brush~ starts a fresh session in a fresh buffer named from one global counter: ~*brush-1*~, ~*brush-2*~, and so on.
-~brush-mode~ derives from ~list-mode~ and shows each executed command as one expandable row of a tabulated list with ~Time~, ~Command~ and ~Status~ columns, oldest first and with no sorting.
+~brush-mode~ derives from ~list-mode~ and shows each executed command as one expandable row of a tabulated list with ~Time~, ~?~ and ~Command~ columns, oldest first and with no sorting.
+A zero status uses the ~success~ face and a non-zero status uses the ~error~ face.
 
 #+begin_src elisp
 (require 'brush-mode)
@@ -74,7 +75,7 @@ Point on the prompt edits normally; point in the table uses the ~list-mode~ keys
 ~TAB~ toggles output, ~RET~ on an execution row recalls its command into the prompt without executing it, and ~d~ shows the command, full output and status in the detail buffer.
 
 Completed rows expand automatically into child rows for stdout and stderr.
-Each child row shows the stream tag in the first column and one output line in the second column.
+Each child row shows the stream tag in the first column and one output line in the ~Command~ column.
 Output cleanup strips ANSI escapes and control characters, processes carriage returns as overwrites and expands tabs.
 ~brush-output-line-limit~, default 1000, caps the child rows per stream and adds a summary child row; the detail buffer keeps the full output.
 
