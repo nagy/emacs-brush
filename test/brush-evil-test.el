@@ -6,7 +6,7 @@
 
 ;;; Commentary:
 
-;; ERT tests for `brush-evil.el': state transitions, table bindings and
+;; ERT tests for `brush-evil.el': manual evil state, table bindings and
 ;; disabling the parent list-mode evil layer in brush buffers.
 
 ;;; Code:
@@ -36,14 +36,15 @@
        ,@body)))
 
 (ert-deftest brush-evil-enables-table-and-disables-parent ()
-  "The brush layer owns evil and turns list-mode-evil off."
+  "The brush layer owns evil, turns list-mode-evil off and leaves state alone."
   (brush-evil-test--with-buffer
     (should brush-evil-local-mode)
     (should-not (bound-and-true-p list-mode-evil-mode))
-    (should (evil-insert-state-p))
-    (goto-char (point-max))
-    (let ((this-command nil))
-      (brush-evil--sync-state))
+    (should (evil-normal-state-p))
+    (run-hooks 'post-command-hook)
+    (should (evil-normal-state-p))
+    (evil-insert-state)
+    (run-hooks 'post-command-hook)
     (should (evil-insert-state-p))
     (should (eq (key-binding (kbd "RET")) 'brush-submit))
     (should (eq (key-binding "a") 'brush-prompt-self-insert))))
@@ -61,8 +62,6 @@
     (should (brush-evil-test--wait
              (lambda () (not (brush-session-busy-p brush-mode--session)))))
     (goto-char (point-min))
-    (let ((this-command nil))
-      (brush-evil--sync-state))
     (should (evil-normal-state-p))
     (should (eq (key-binding (kbd "TAB")) 'list-mode-toggle-row))
     (should (eq (key-binding (kbd "RET")) 'list-mode-visit-row))
@@ -78,22 +77,20 @@
     (should (eq (key-binding (kbd "j")) 'evil-next-line))
     (should (eq (key-binding (kbd "k")) 'evil-previous-line))))
 
-(ert-deftest brush-evil-recall-enters-insert-at-prompt ()
-  "Visiting an execution row recalls it and enters insert state."
+(ert-deftest brush-evil-recall-keeps-state-at-prompt ()
+  "Visiting an execution row recalls it without switching state."
   (brush-evil-test--with-buffer
     (brush-mode--set-prompt-input "echo hi")
     (brush-submit)
     (should (brush-evil-test--wait
              (lambda () (not (brush-session-busy-p brush-mode--session)))))
     (goto-char (point-min))
-    (let ((this-command nil))
-      (brush-evil--sync-state))
+    (should (evil-normal-state-p))
     (call-interactively #'list-mode-visit-row)
     (should (equal (brush-mode--prompt-input) "echo hi"))
-    (let ((this-command 'list-mode-visit-row))
-      (brush-evil--sync-state))
+    (run-hooks 'post-command-hook)
     (should (brush-mode--in-prompt-p))
-    (should (evil-insert-state-p))))
+    (should (evil-normal-state-p))))
 
 (ert-deftest brush-evil-auto-enable-nil-keeps-parent-off ()
   "Disabling brush evil leaves the parent list-mode evil mode off too."

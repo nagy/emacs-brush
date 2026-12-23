@@ -86,7 +86,8 @@ Reopening a new ~M-x brush~ starts another session and advances the counter.
 
 ~brush-evil.el~ is optional, and the package does not depend on evil.
 When evil loads, ~brush-evil-auto-setup~ loads the layer and enables ~brush-evil-mode~ unless ~brush-evil-auto-enable~ is nil.
-The layer enters the insert state at the prompt and the normal state in the table, mirrors the table bindings of ~list-mode-evil~, and turns ~list-mode-evil-mode~ off in brush buffers.
+Evil state stays under user control: the layer does not switch between insert and normal as point moves.
+It mirrors the table bindings of ~list-mode-evil~ in normal state and turns ~list-mode-evil-mode~ off in brush buffers.
 
 #+begin_src elisp
 (require 'brush-evil)

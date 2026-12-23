@@ -27,30 +27,24 @@
 ;; this file once evil loads, and enables the bindings in every brush
 ;; buffer while `brush-evil-auto-enable' holds, which is the default.
 ;;
-;; The prompt enters the evil insert state and the table enters the
-;; normal state.  The normal state mirrors the table keys of
-;; `list-mode-evil': TAB toggles output, RET visits or recalls the
-;; command, d opens details, o visits in another window, and the
-;; zo/zc/za/zR/zM keys expand and collapse output.  Evil motions stay
-;; untouched.  `brush-mode' turns off `list-mode-evil-mode' in its own
-;; buffers, because this layer owns both the table and prompt bindings.
+;; Evil state stays under user control: the layer does not switch
+;; between insert and normal as point moves.  The normal state mirrors
+;; the table keys of `list-mode-evil': TAB toggles output, RET visits
+;; or recalls the command, d opens details, o visits in another
+;; window, and the zo/zc/za/zR/zM keys expand and collapse output.
+;; Evil motions stay untouched.  `brush-mode' turns off
+;; `list-mode-evil-mode' in its own buffers, because this layer owns
+;; both the table and prompt bindings.
 ;;
 ;; Design notes for a change in this file:
 ;;
 ;; - `evil-define-key' is a macro, so the table goes through the
 ;;   function `evil-define-minor-mode-key' instead.  A string key is
 ;;   parsed with `key-parse' first.
-;; - The state sync runs from `post-command-hook', so the key that
-;;   moves point into or out of the prompt sees the right state on the
-;;   next command.  ESC in the prompt stays normal until `i' or another
-;;   prompt command enters insert.
 
 ;;; Code:
 
 (declare-function evil-define-minor-mode-key "evil" (state mode key def))
-(declare-function evil-insert-state "evil" (&optional force))
-(declare-function evil-insert-state-p "evil" (&optional state))
-(declare-function evil-normal-state "evil" (&optional force))
 (declare-function list-mode-evil-mode "list-mode-evil" (&optional arg))
 
 (unless (fboundp 'evil-define-minor-mode-key)
@@ -86,35 +80,20 @@ the command to run.")
                                 (brush-evil--key (car pair))
                                 (cdr pair))))
 
-(defun brush-evil--sync-state ()
-  "Enter insert on the prompt and normal in the table."
-  (when (derived-mode-p 'brush-mode)
-    (if (brush-mode--in-prompt-p)
-        (unless (or (evil-insert-state-p)
-                    (memq this-command '(evil-force-normal-state
-                                         evil-normal-state)))
-          (evil-insert-state))
-      (when (evil-insert-state-p)
-        (evil-normal-state)))))
-
 (define-minor-mode brush-evil-local-mode
   "Minor mode that installs the evil bindings of `brush-evil-mode'."
   :group 'brush
   :lighter nil
   :interactive nil
-  (if brush-evil-local-mode
-      (progn
-        (brush-evil--install)
-        (add-hook 'post-command-hook #'brush-evil--sync-state nil t))
-    (remove-hook 'post-command-hook #'brush-evil--sync-state t)))
+  (when brush-evil-local-mode
+    (brush-evil--install)))
 
 (defun brush-evil--enable-buffer ()
   "Turn on the brush evil layer in a brush buffer."
   (when (derived-mode-p 'brush-mode)
     (when (bound-and-true-p list-mode-evil-mode)
       (list-mode-evil-mode -1))
-    (brush-evil-local-mode 1)
-    (brush-evil--sync-state)))
+    (brush-evil-local-mode 1)))
 
 (defun brush-evil--auto-enable ()
   "Enable the local evil layer in a brush buffer when the option allows."
