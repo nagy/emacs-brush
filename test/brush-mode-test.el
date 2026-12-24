@@ -66,6 +66,7 @@
     (should list-mode-prompt-mode)
     (should (list-mode-prompt-in-prompt-p))
     (should (eq (key-binding (kbd "C-c C-c")) 'brush-cancel))
+    (should (eq (key-binding (kbd "C-c C-u")) 'brush-undo-jump))
     (should (eq (lookup-key brush-mode-map [remap dired-jump]) #'brush-jump))
     (should (eq (lookup-key brush-mode-map [remap tired-jump]) #'brush-jump))
     (should (eq revert-buffer-function 'brush-revert))
@@ -82,7 +83,7 @@
 
 (ert-deftest brush-mode-commands-declare-their-modes ()
   "Brush buffer commands are annotated for `brush-mode'."
-  (dolist (command '(brush-cancel brush-revert brush-jump))
+  (dolist (command '(brush-cancel brush-revert brush-jump brush-undo-jump))
     (should (equal (command-modes command) '(brush-mode))))
   (should (commandp 'brush)))
 
@@ -464,6 +465,111 @@
     (should-error (brush-jump) :type 'user-error))
   (with-temp-buffer
     (should-error (brush-jump) :type 'user-error)))
+
+(ert-deftest brush-mode-undo-jump-walks-back-the-undo-stack ()
+  "`brush-undo-jump' walks back recorded directories and stops at the bottom."
+  (let* ((root (make-temp-file "brush-mode-undo-jump-" t))
+         (middle (expand-file-name "middle" root))
+         (leaf (expand-file-name "leaf" middle)))
+    (unwind-protect
+        (progn
+          (make-directory leaf t)
+          (let ((default-directory (file-name-as-directory leaf)))
+            (brush-mode-test--with-buffer
+              (let ((session brush-mode--session))
+                (call-interactively #'brush-jump)
+                (call-interactively #'brush-jump)
+                (should (equal
+                         (file-name-as-directory
+                          (file-truename (brush-session-cwd session)))
+                         (file-name-as-directory (file-truename root))))
+                (call-interactively #'brush-undo-jump)
+                (should (equal
+                         (file-name-as-directory
+                          (file-truename (brush-session-cwd session)))
+                         (file-name-as-directory (file-truename middle))))
+                (should (equal (file-name-as-directory
+                                (file-truename default-directory))
+                               (file-name-as-directory
+                                (file-truename middle))))
+                (should (string-prefix-p
+                         (format "%s $ " (abbreviate-file-name middle))
+                         (buffer-substring-no-properties
+                          (point-min) (point-max))))
+                (call-interactively #'brush-undo-jump)
+                (should (equal
+                         (file-name-as-directory
+                          (file-truename (brush-session-cwd session)))
+                         (file-name-as-directory (file-truename leaf))))
+                (should (equal (file-name-as-directory
+                                (file-truename default-directory))
+                               (file-name-as-directory
+                                (file-truename leaf))))
+                (should-error (call-interactively #'brush-undo-jump)
+                              :type 'user-error)
+                (should (equal
+                         (file-name-as-directory
+                          (file-truename (brush-session-cwd session)))
+                         (file-name-as-directory (file-truename leaf))))
+                (should (= (seq-length session) 0))))))
+      (delete-directory root t))))
+
+(ert-deftest brush-mode-shell-cwd-change-clears-undo-history ()
+  "A shell command that changes cwd clears `brush-undo-jump' history."
+  (let* ((root (make-temp-file "brush-mode-clear-undo-" t))
+         (child (expand-file-name "child" root)))
+    (unwind-protect
+        (progn
+          (make-directory child)
+          (let ((default-directory (file-name-as-directory child)))
+            (brush-mode-test--with-buffer
+              (let ((session brush-mode--session))
+                (call-interactively #'brush-jump)
+                (brush-mode-test--submit (format "cd %s" child))
+                (brush-mode-test--wait-idle)
+                (should (equal (file-name-as-directory
+                                (file-truename default-directory))
+                               (file-name-as-directory
+                                (file-truename child))))
+                (should-error (call-interactively #'brush-undo-jump)
+                              :type 'user-error)
+                (should (equal
+                         (file-name-as-directory
+                          (file-truename (brush-session-cwd session)))
+                         (file-name-as-directory
+                          (file-truename child))))))))
+      (delete-directory root t))))
+
+(ert-deftest brush-mode-unchanged-shell-cwd-keeps-undo-history ()
+  "A shell command that keeps the cwd preserves `brush-undo-jump' history."
+  (let* ((root (make-temp-file "brush-mode-keep-undo-" t))
+         (child (expand-file-name "child" root)))
+    (unwind-protect
+        (progn
+          (make-directory child)
+          (let ((default-directory (file-name-as-directory child)))
+            (brush-mode-test--with-buffer
+              (let ((session brush-mode--session))
+                (call-interactively #'brush-jump)
+                (brush-mode-test--submit "echo hi")
+                (brush-mode-test--wait-idle)
+                (call-interactively #'brush-undo-jump)
+                (should (equal
+                         (file-name-as-directory
+                          (file-truename (brush-session-cwd session)))
+                         (file-name-as-directory
+                          (file-truename child))))))))
+      (delete-directory root t))))
+
+(ert-deftest brush-mode-undo-jump-refuses-without-history-and-closed ()
+  "`brush-undo-jump' signals with no history, after exit and outside brush."
+  (brush-mode-test--with-buffer
+    (should-error (brush-undo-jump) :type 'user-error)
+    (brush-mode-test--submit "exit")
+    (brush-mode-test--wait-idle)
+    (should-error (brush-undo-jump) :type 'user-error))
+  (with-temp-buffer
+    (should-error (brush-undo-jump) :type 'user-error)))
 
 (ert-deftest brush-mode-starts-in-invoking-directory ()
   "`brush' starts its shell in the invoking buffer's directory."

@@ -48,7 +48,8 @@ Commands run one at a time in FIFO order.
 A non-zero exit status is a normal completion, cancellation sets state ~cancelled~, and a launch failure sets state ~error~.
 ~brush-session-run~ signals ~user-error~ while the session is busy.
 ~brush-session-cancel~ cancels the active command and clears the queue; queued callbacks run immediately and the active callback runs when the worker reports the cancellation.
-~brush-session-busy-p~ reports active or queued work, ~brush-session-cwd~ returns the shell's working directory, and ~brush-session-chdir~ changes it without running a shell command.
+~brush-session-busy-p~ reports active or queued work, ~brush-session-cwd~ returns the shell's working directory, and ~brush-session-chdir~ changes it without running a shell command while recording the directory left behind.
+~brush-session-undo-chdir~ returns to the most recently recorded directory, and shell commands that change the working directory clear the recorded history.
 
 ~brush-session-close~ releases the native shell handle explicitly.
 Any active or queued async executions become cancelled and receive their callbacks.
@@ -88,6 +89,8 @@ The ~exit~ command records its row, cancels queued commands, keeps the table and
 ~C-x x g~ (~revert-buffer-quick~) resets the buffer through ~revert-buffer-function~: it closes the current session, starts a fresh shell in the same working directory and clears the table, command history and prompt.
 ~M-x brush-revert~ does the same.
 ~M-x brush-jump~ changes the session to its parent directory and refreshes the prompt.
+Each Emacs-invoked directory change is recorded; shell commands that change the working directory clear the records.
+~M-x brush-undo-jump~ (~C-c C-u~) returns to the directory before the last recorded change, signals when none is left, and refreshes the prompt.
 The mode map remaps ~dired-jump~ and ~tired-jump~ to ~brush-jump~.
 Killing the buffer closes the session and cancels active and queued commands, invoking pending callbacks.
 Reopening a new ~M-x brush~ starts another session and advances the counter.

@@ -334,6 +334,119 @@
       (brush-session-close session)
       (delete-directory directory t))))
 
+(ert-deftest brush-test-chdir-undo-stack-walks-back ()
+  "Emacs-invoked chdir records a stack that undo pops to the bottom."
+  (let* ((root (make-temp-file "brush-test-undo-" t))
+         (first (expand-file-name "first" root))
+         (second (expand-file-name "second" root))
+         (session (brush-session-start root)))
+    (unwind-protect
+        (progn
+          (make-directory first)
+          (make-directory second)
+          (brush-session-chdir session first)
+          (brush-session-chdir session second)
+          (should (equal (file-name-as-directory
+                          (file-truename (brush-session-undo-chdir session)))
+                         (file-name-as-directory
+                          (file-truename first))))
+          (should (equal (file-name-as-directory
+                          (file-truename (brush-session-cwd session)))
+                         (file-name-as-directory
+                          (file-truename first))))
+          (should (equal (file-name-as-directory
+                          (file-truename (brush-session-undo-chdir session)))
+                         (file-name-as-directory
+                          (file-truename root))))
+          (should-error (brush-session-undo-chdir session) :type 'user-error)
+          (should (equal (file-name-as-directory
+                          (file-truename (brush-session-cwd session)))
+                         (file-name-as-directory
+                          (file-truename root)))))
+      (brush-session-close session)
+      (delete-directory root t))))
+
+(ert-deftest brush-test-failed-chdir-does-not-record-history ()
+  "A rejected chdir leaves the undo history empty."
+  (let* ((root (make-temp-file "brush-test-chdir-fail-" t))
+         (session (brush-session-start root)))
+    (unwind-protect
+        (progn
+          (should-error (brush-session-chdir
+                         session "/nonexistent/brush-path"))
+          (should-error (brush-session-undo-chdir session) :type 'user-error)
+          (should (equal (file-name-as-directory
+                          (file-truename (brush-session-cwd session)))
+                         (file-name-as-directory
+                          (file-truename root)))))
+      (brush-session-close session)
+      (delete-directory root t))))
+
+(ert-deftest brush-test-shell-cwd-change-clears-undo-history ()
+  "A shell command that changes cwd clears the directory history."
+  (let* ((root (make-temp-file "brush-test-clear-undo-" t))
+         (first (expand-file-name "first" root))
+         (second (expand-file-name "second" root))
+         (session (brush-session-start root)))
+    (unwind-protect
+        (progn
+          (make-directory first)
+          (make-directory second)
+          (brush-session-chdir session first)
+          (brush-session-run session "true")
+          (should (equal (file-name-as-directory
+                          (file-truename (brush-session-undo-chdir session)))
+                         (file-name-as-directory
+                          (file-truename root))))
+          (brush-session-chdir session first)
+          (brush-session-run session (format "cd %s" second))
+          (should-error (brush-session-undo-chdir session) :type 'user-error)
+          (should (equal (file-name-as-directory
+                          (file-truename (brush-session-cwd session)))
+                         (file-name-as-directory
+                          (file-truename second)))))
+      (brush-session-close session)
+      (delete-directory root t))))
+
+(ert-deftest brush-test-async-shell-cwd-change-clears-undo-history ()
+  "An async command that changes cwd clears the directory history."
+  (let* ((root (make-temp-file "brush-test-async-clear-" t))
+         (first (expand-file-name "first" root))
+         (second (expand-file-name "second" root))
+         (done nil)
+         (session (brush-session-start root)))
+    (unwind-protect
+        (progn
+          (make-directory first)
+          (make-directory second)
+          (brush-session-chdir session first)
+          (brush-session-run-async
+           session (format "cd %s" second)
+           (lambda (execution) (setq done execution)))
+          (should (brush-test--wait (lambda () done)))
+          (should-error (brush-session-undo-chdir session) :type 'user-error)
+          (should (equal (file-name-as-directory
+                          (file-truename (brush-session-cwd session)))
+                         (file-name-as-directory
+                          (file-truename second)))))
+      (brush-session-close session)
+      (delete-directory root t))))
+
+(ert-deftest brush-test-undo-chdir-rejects-closed-and-busy ()
+  "Undoing a directory change needs an open idle session."
+  (let ((session (brush-session-start)))
+    (unwind-protect
+        (progn
+          (brush-session-run-async session "sleep 5" #'ignore)
+          (should-error (brush-session-undo-chdir session) :type 'user-error)
+          (should (brush-session-cancel session))
+          (should (brush-test--wait
+                   (lambda () (not (brush-session-busy-p session))))))
+      (brush-session-close session)))
+  (let ((session (brush-session-start)))
+    (brush-session-close session)
+    (should-error (brush-session-undo-chdir session) :type 'user-error)))
+
 (ert-deftest brush-test-chdir-changes-cwd ()
   "`brush-session-chdir' updates the cached and shell working directory."
   (let* ((directory (make-temp-file "brush-test-chdir-" t))

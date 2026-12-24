@@ -88,7 +88,8 @@ times, and ERROR holds the message of a failed run."
   (current nil)
   (notifier nil)
   (notifier-finalizer nil)
-  (cwd nil))
+  (cwd nil)
+  (cwd-history nil))
 
 (defun brush-session-executions (session)
   "Return SESSION's executions, oldest first."
@@ -284,24 +285,73 @@ current buffer's `default-directory'."
            (brush-session-queue session))
        t))
 
-(defun brush--update-cwd (session handle)
-  "Update SESSION's working directory from native HANDLE."
+(defun brush--same-directory-p (first second)
+  "Return non-nil when FIRST and SECOND name the same directory."
+  (and (stringp first)
+       (stringp second)
+       (condition-case nil
+           (equal (file-name-as-directory (file-truename first))
+                  (file-name-as-directory (file-truename second)))
+         (error (equal first second)))))
+
+(defun brush--update-cwd (session handle &optional keep-history)
+  "Update SESSION's working directory from native HANDLE.
+Clear SESSION's recorded directory history when the shell changed the
+working directory itself, unless KEEP-HISTORY is non-nil."
   (condition-case nil
-      (setf (brush-session-cwd session)
-            (brush-core-session-cwd handle))
+      (let ((previous (brush-session-cwd session))
+            (current (brush-core-session-cwd handle)))
+        (when (stringp current)
+          (unless (or keep-history
+                      (brush--same-directory-p previous current))
+            (setf (brush-session-cwd-history session) nil))
+          (setf (brush-session-cwd session) current)))
     (error nil)))
+
+(defun brush--session-apply-chdir (session directory)
+  "Set SESSION's working directory to DIRECTORY without recording it."
+  (unwind-protect
+      (brush-core-session-set-cwd (brush-session-handle session)
+                                  directory)
+    (brush--update-cwd session (brush-session-handle session) t)))
 
 (defun brush-session-chdir (session directory)
   "Change SESSION's working directory to DIRECTORY and return it.
+Record the directory left behind for `brush-session-undo-chdir'.
 Signal `user-error' when SESSION is closed or busy."
   (unless (brush-session-handle session)
     (user-error "Brush session is closed"))
   (when (brush-session-busy-p session)
     (user-error "Brush session is busy"))
-  (unwind-protect
-      (brush-core-session-set-cwd (brush-session-handle session)
-                                  directory)
-    (brush--update-cwd session (brush-session-handle session))))
+  (let ((previous (brush-session-cwd session)))
+    (unwind-protect
+        (brush--session-apply-chdir session directory)
+      (let ((current (brush-session-cwd session)))
+        (when (and (stringp previous)
+                   (stringp current)
+                   (not (brush--same-directory-p previous current)))
+          (push previous (brush-session-cwd-history session)))))))
+
+(defun brush-session-undo-chdir (session)
+  "Undo SESSION's most recent recorded directory change and return it.
+Signal `user-error' when SESSION is closed or busy, or when there is
+no recorded directory change to undo."
+  (unless (brush-session-handle session)
+    (user-error "Brush session is closed"))
+  (when (brush-session-busy-p session)
+    (user-error "Brush session is busy"))
+  (let ((history (brush-session-cwd-history session)))
+    (unless history
+      (user-error "No previous directory"))
+    (let ((previous (brush-session-cwd session))
+          (applied nil))
+      (unwind-protect
+          (prog1 (brush--session-apply-chdir session (car history))
+            (setq applied t))
+        (when (or applied
+                  (not (brush--same-directory-p
+                        previous (brush-session-cwd session))))
+          (setf (brush-session-cwd-history session) (cdr history)))))))
 
 (defun brush--next-id (session)
   "Return SESSION's next execution id and advance its counter."

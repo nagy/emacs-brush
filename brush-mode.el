@@ -461,6 +461,19 @@ parent face."
         (brush-session-chdir brush-mode--session parent)
       (brush-mode--refresh))))
 
+;;;###autoload
+(defun brush-undo-jump ()
+  "Undo the current brush session's most recent directory change."
+  (declare (modes brush-mode))
+  (interactive)
+  (unless (derived-mode-p 'brush-mode)
+    (user-error "Not in a brush buffer"))
+  (unless (brush-mode--session-live-p)
+    (user-error "Brush session is closed"))
+  (unwind-protect
+      (brush-session-undo-chdir brush-mode--session)
+    (brush-mode--refresh)))
+
 (defun brush-mode--submit-input (command)
   "Submit COMMAND from the prompt to the session."
   (unless (brush-mode--session-live-p)
@@ -517,6 +530,7 @@ and clears the table, command history and prompt."
   :doc "Keymap of `brush-mode'."
   :parent list-mode-map
   "C-c C-c" #'brush-cancel
+  "C-c C-u" #'brush-undo-jump
   "<remap> <dired-jump>" #'brush-jump
   "<remap> <tired-jump>" #'brush-jump)
 
