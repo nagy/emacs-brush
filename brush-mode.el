@@ -89,6 +89,17 @@ parent face."
   stream
   text)
 
+(cl-defstruct (brush-mode-output-state
+               (:constructor brush-mode-output-state-create))
+  "Line-buffered output parsed from one execution."
+  tail
+  stdout-pending
+  stderr-pending
+  pending-order
+  lines-reversed
+  terminal
+  dirty)
+
 ;;; Output
 
 (defun brush--decode-output (string)
@@ -185,6 +196,10 @@ parent face."
         (mapconcat #'identity lines "\n")
       "")))
 
+(defun brush--clean-line (line)
+  "Return raw LINE cleaned for display."
+  (brush--render-line (brush--strip-ansi (brush--decode-output line))))
+
 ;;; Rows
 
 (defvar-local brush-mode--session nil
@@ -196,8 +211,8 @@ parent face."
 (defvar-local brush-mode--row-cache (make-hash-table :test #'eql)
   "Hash table mapping an execution id to its reusable row object.")
 
-(defvar-local brush-mode--children-ready (make-hash-table :test #'eql)
-  "Execution ids whose child-row preparation already ran.")
+(defvar-local brush-mode--output-states (make-hash-table :test #'eql)
+  "Hash table mapping an execution id to its output state.")
 
 (defvar-local brush-mode--row-cache-settings nil
   "Output settings that the row cache was built with.")
@@ -235,29 +250,128 @@ parent face."
   "Return COMMAND as one table cell line."
   (replace-regexp-in-string "[\t\r\n]" " " (or command "")))
 
+(defun brush-mode--output-state (execution)
+  "Return the output state for EXECUTION, creating it when missing."
+  (let* ((id (brush-execution-id execution))
+         (state (gethash id brush-mode--output-states)))
+    (unless state
+      (setq state (brush-mode-output-state-create))
+      (puthash id state brush-mode--output-states))
+    state))
+
+(defun brush-mode--output-state-pending (state stream)
+  "Return STATE's pending text for STREAM."
+  (if (eq stream 'stdout)
+      (brush-mode-output-state-stdout-pending state)
+    (brush-mode-output-state-stderr-pending state)))
+
+(defun brush-mode--set-output-state-pending (state stream value)
+  "Set STATE's pending text for STREAM to VALUE."
+  (if (eq stream 'stdout)
+      (setf (brush-mode-output-state-stdout-pending state) value)
+    (setf (brush-mode-output-state-stderr-pending state) value)))
+
+(defun brush-mode--output-state-feed (state stream chunk)
+  "Update STATE with raw output from STREAM: feed CHUNK into lines."
+  (unless (string-empty-p chunk)
+    (let* ((old (brush-mode--output-state-pending state stream))
+           (order (brush-mode-output-state-pending-order state))
+           (chunks (cons chunk old)))
+      (if (null (string-search "\n" chunk))
+          (progn
+            (brush-mode--set-output-state-pending state stream chunks)
+            (unless (memq stream order)
+              (setf (brush-mode-output-state-pending-order state)
+                    (append order (list stream)))))
+        (let* ((combined (if (null old)
+                             chunk
+                           (apply #'concat (reverse chunks))))
+               (start 0)
+               (newline (string-search "\n" combined)))
+          (while newline
+            (push (cons stream (substring combined start newline))
+                  (brush-mode-output-state-lines-reversed state))
+            (setq start (1+ newline)
+                  newline (string-search "\n" combined start)))
+          (let ((pending (if (< start (length combined))
+                             (substring combined start)
+                           "")))
+            (if (string-empty-p pending)
+                (progn
+                  (brush-mode--set-output-state-pending state stream nil)
+                  (setf (brush-mode-output-state-pending-order state)
+                        (delq stream
+                              (brush-mode-output-state-pending-order state))))
+              (brush-mode--set-output-state-pending
+               state stream (list pending))
+              (unless (memq stream
+                            (brush-mode-output-state-pending-order state))
+                (setf (brush-mode-output-state-pending-order state)
+                      (append (brush-mode-output-state-pending-order state)
+                              (list stream)))))))))))
+
+(defun brush-mode--output-state-flush (state)
+  "Flush STATE's pending partial lines in start order."
+  (dolist (stream (brush-mode-output-state-pending-order state))
+    (let ((pending (brush-mode--output-state-pending state stream)))
+      (when pending
+        (push (cons stream (apply #'concat (reverse pending)))
+              (brush-mode-output-state-lines-reversed state)))))
+  (setf (brush-mode-output-state-stdout-pending state) nil
+        (brush-mode-output-state-stderr-pending state) nil
+        (brush-mode-output-state-pending-order state) nil))
+
+(defun brush-mode--update-output-state (execution)
+  "Consume EXECUTION's new output chunks and return its state."
+  (let* ((state (brush-mode--output-state execution))
+         (head (brush-execution-output-reversed execution))
+         (cursor head)
+         (events nil))
+    (while (not (eq cursor (brush-mode-output-state-tail state)))
+      (push (car cursor) events)
+      (setq cursor (cdr cursor)))
+    (setf (brush-mode-output-state-tail state) head)
+    (when events
+      (setf (brush-mode-output-state-dirty state) t)
+      (dolist (event events)
+        (brush-mode--output-state-feed state (car event) (cdr event))))
+    (when (and (not (brush-mode-output-state-terminal state))
+               (not (memq (brush-execution-state execution)
+                          '(queued running))))
+      (brush-mode--output-state-flush state)
+      (setf (brush-mode-output-state-terminal state) t
+            (brush-mode-output-state-dirty state) t))
+    state))
+
 (defun brush-mode--output-rows (execution)
   "Return the child rows of EXECUTION."
-  (let ((id (brush-execution-id execution))
-        (limit brush-output-line-limit)
-        (rows nil))
-    (dolist (pair (list (cons "stdout" (brush-execution-stdout execution))
-                        (cons "stderr" (brush-execution-stderr execution))))
-      (let* ((stream (car pair))
-             (lines (brush--split-output (cdr pair)))
-             (count (length lines))
-             (index 0))
-        (dolist (line lines)
-          (when (or (null limit) (< index limit))
-            (push (brush-output-row-create
-                   :key (list 'output id stream index)
-                   :stream stream
-                   :text line)
-                  rows))
-          (setq index (1+ index)))
+  (let* ((state (brush-mode--update-output-state execution))
+         (id (brush-execution-id execution))
+         (lines (reverse (brush-mode-output-state-lines-reversed state)))
+         (limit brush-output-line-limit)
+         (totals (list (cons 'stdout 0) (cons 'stderr 0)))
+         (seen (list (cons 'stdout 0) (cons 'stderr 0)))
+         (rows nil))
+    (dolist (line lines)
+      (let ((cell (assq (car line) totals)))
+        (setcdr cell (1+ (cdr cell)))))
+    (dolist (line lines)
+      (let* ((stream (car line))
+             (cell (assq stream seen))
+             (index (cdr cell)))
+        (when (or (null limit) (< index limit))
+          (push (brush-output-row-create
+                 :key (list 'output id stream index)
+                 :stream (symbol-name stream)
+                 :text (brush--clean-line (cdr line)))
+                rows))
+        (setcdr cell (1+ index))))
+    (dolist (stream '(stdout stderr))
+      (let ((count (cdr (assq stream totals))))
         (when (and limit (> count limit))
           (push (brush-output-row-create
                  :key (list 'output id stream 'more)
-                 :stream stream
+                 :stream (symbol-name stream)
                  :text (format "... %d more lines (press d for full output)"
                                (- count limit)))
                 rows))))
@@ -325,10 +439,10 @@ parent face."
 
 (defun brush-mode--sync-execution-row (row execution)
   "Give ROW the child rows and initial expansion of EXECUTION."
-  (let ((id (brush-execution-id execution)))
-    (when (and (eq (brush-execution-state execution) 'done)
-               (not (gethash id brush-mode--children-ready)))
-      (puthash id t brush-mode--children-ready)
+  (let* ((id (brush-execution-id execution))
+         (state (brush-mode--update-output-state execution)))
+    (when (brush-mode-output-state-dirty state)
+      (setf (brush-mode-output-state-dirty state) nil)
       (let ((children (brush-mode--output-rows execution)))
         (when children
           (setf (list-row-child-rows row) children
@@ -355,7 +469,7 @@ parent face."
     (unless (equal settings brush-mode--row-cache-settings)
       (setq-local brush-mode--row-cache-settings settings)
       (setq-local brush-mode--row-cache (make-hash-table :test #'eql))
-      (setq-local brush-mode--children-ready (make-hash-table :test #'eql)))
+      (setq-local brush-mode--output-states (make-hash-table :test #'eql)))
     (let ((rows nil))
       (when brush-mode--session
         (dolist (execution (brush-session-executions brush-mode--session))
@@ -509,9 +623,8 @@ so `find-file' continues to its normal directory handler."
           (buffer (current-buffer)))
       (list-mode-prompt-set-input "")
       (list-mode-prompt-add-history command)
-      (brush-session-run-async
-       session command
-       (brush-mode--run-callback buffer))
+      (let ((callback (brush-mode--run-callback buffer)))
+        (brush-session-run-async session command callback callback))
       (when (brush-session-busy-p session)
         (brush-mode--schedule-paint)))))
 
@@ -543,7 +656,7 @@ and clears the table, command history and prompt."
     (setq-local brush-mode--session session)
     (setq-local brush-mode--auto-expanded (make-hash-table :test #'eql))
     (setq-local brush-mode--row-cache (make-hash-table :test #'eql))
-    (setq-local brush-mode--children-ready (make-hash-table :test #'eql))
+    (setq-local brush-mode--output-states (make-hash-table :test #'eql))
     (setq-local brush-mode--row-cache-settings nil)
     (list-mode-prompt-clear-history)
     (brush-mode--refresh)
@@ -590,7 +703,7 @@ keymaps.
   (setq-local brush-mode--session (brush-session-start default-directory))
   (setq-local brush-mode--auto-expanded (make-hash-table :test #'eql))
   (setq-local brush-mode--row-cache (make-hash-table :test #'eql))
-  (setq-local brush-mode--children-ready (make-hash-table :test #'eql))
+  (setq-local brush-mode--output-states (make-hash-table :test #'eql))
   (setq-local brush-mode--row-cache-settings nil)
   (setq-local brush-mode--closing nil)
   (setq-local brush-mode--paint-timer nil)

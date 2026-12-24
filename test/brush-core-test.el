@@ -19,6 +19,7 @@
 (declare-function brush-core-session-run-async "ext:brush-core" (session command))
 (declare-function brush-core-session-set-notifier "ext:brush-core" (session process))
 (declare-function brush-core-session-poll "ext:brush-core" (session))
+(declare-function brush-core-session-take-output "ext:brush-core" (session))
 (declare-function brush-core-session-cancel "ext:brush-core" (session))
 (declare-function brush-core-session-cwd "ext:brush-core" (session))
 (declare-function brush-core-session-set-cwd "ext:brush-core" (session directory))
@@ -145,6 +146,52 @@
                          "sync\n")))
       (brush-core-session-close session)
       (delete-directory directory t))))
+
+(ert-deftest brush-core-test-async-output-streams-in-order ()
+  "Async output is available in chunks before completion, in order."
+  (let ((session (brush-core-session-start))
+        (events nil)
+        result)
+    (unwind-protect
+        (progn
+          (brush-core-session-run-async
+           session
+           "echo out; sleep 0.15; echo err >&2; sleep 0.15; echo end")
+          (should (brush-core-test--wait
+                   (lambda ()
+                     (dolist (event (brush-core-session-take-output session))
+                       (setq events (append events (list event))))
+                     (member 'stdout (mapcar #'car events)))))
+          (should-not (brush-core-session-poll session))
+          (should (brush-core-test--wait
+                   (lambda ()
+                     (dolist (event (brush-core-session-take-output session))
+                       (setq events (append events (list event))))
+                     (member 'stderr (mapcar #'car events)))))
+          (should-not (brush-core-session-poll session))
+          (let ((deadline (+ (float-time) 5)))
+            (while (and (null result) (< (float-time) deadline))
+              (dolist (event (brush-core-session-take-output session))
+                (setq events (append events (list event))))
+              (setq result (brush-core-session-poll session))
+              (unless result
+                (sleep-for 0.02))))
+          (should (equal result '("out\nend\n" "err\n" 0 nil)))
+          (should (equal (mapcar #'car events) '(stdout stderr stdout)))
+          (should (equal (mapcar #'cadr events)
+                         '("out\n" "err\n" "end\n"))))
+      (brush-core-session-close session))))
+
+(ert-deftest brush-core-test-async-background-does-not-block ()
+  "An async background job does not hold up completion."
+  (let ((session (brush-core-session-start))
+        (start (float-time)))
+    (unwind-protect
+        (progn
+          (brush-core-session-run-async session "sleep 3 &")
+          (should (equal (brush-core-test--poll session) '("" "" 0 nil)))
+          (should (< (- (float-time) start) 2.0)))
+      (brush-core-session-close session))))
 
 (ert-deftest brush-core-test-async-busy-and-cancel ()
   "A busy async session rejects calls and cancels cleanly."

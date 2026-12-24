@@ -167,6 +167,66 @@
                     (concat "a\e]0;title\a" "b\e(B" "c"))
                    "abc"))))
 
+(ert-deftest brush-mode-streams-output-in-order-while-running ()
+  "Output rows appear in arrival order while the command runs."
+  (brush-mode-test--with-buffer
+    (let ((session brush-mode--session))
+      (brush-mode-test--submit
+       "echo first; sleep 0.4; echo second >&2; sleep 0.4; echo third")
+      (let ((execution (car (brush-session-executions session))))
+        (should (brush-mode-test--wait
+                 (lambda ()
+                   (let ((children
+                          (and list-mode-rows
+                               (list-row-child-rows (car list-mode-rows)))))
+                     (and children
+                          (equal (mapcar #'brush-output-row-text children)
+                                 '("first")))))))
+        (should (brush-session-busy-p session))
+        (brush-mode-test--wait-idle)
+        (let* ((row (car list-mode-rows))
+               (children (list-row-child-rows row)))
+          (should (list-row-expanded row))
+          (should (equal (mapcar #'brush-output-row-stream children)
+                         '("stdout" "stderr" "stdout")))
+          (should (equal (mapcar #'brush-output-row-text children)
+                         '("first" "second" "third"))))
+        (should (eq (brush-execution-state execution) 'done))
+        (should (equal (brush-execution-stdout execution)
+                       "first\nthird\n"))
+        (should (equal (brush-execution-stderr execution)
+                       "second\n"))))))
+
+(ert-deftest brush-mode-buffers-partial-output-lines ()
+  "Partial output stays hidden until a newline or completion."
+  (brush-mode-test--with-buffer
+    (let ((session brush-mode--session))
+      (brush-mode-test--submit
+       "printf one; sleep 0.4; printf ' two\n'; sleep 0.4; printf tail")
+      (let ((execution (car (brush-session-executions session))))
+        (should (brush-mode-test--wait
+                 (lambda ()
+                   (member 'stdout
+                           (mapcar #'car
+                                   (brush-execution-output execution))))))
+        (brush-mode--cancel-paint-timer)
+        (brush-mode--refresh)
+        (should-not (list-row-child-rows (car list-mode-rows)))
+        (should (brush-mode-test--wait
+                 (lambda ()
+                   (let ((children
+                          (and list-mode-rows
+                               (list-row-child-rows (car list-mode-rows)))))
+                     (and children
+                          (equal (mapcar #'brush-output-row-text children)
+                                 '("one two")))))))
+        (should (brush-session-busy-p session))
+        (brush-mode-test--wait-idle)
+        (let* ((row (car list-mode-rows))
+               (children (list-row-child-rows row)))
+          (should (equal (mapcar #'brush-output-row-text children)
+                         '("one two" "tail"))))))))
+
 (ert-deftest brush-mode-output-cap-keeps-full-details ()
   "Large output caps child rows and keeps the full text in details."
   (let ((brush-output-line-limit 2))

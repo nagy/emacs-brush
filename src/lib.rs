@@ -12,7 +12,7 @@
 #![deny(unsafe_code)]
 
 use std::{
-    io::Write as _,
+    io::{Read as _, Write as _},
     path::PathBuf,
     sync::{Arc, Mutex},
 };
@@ -31,7 +31,7 @@ use brush_core::{
     processes::{ChildProcess, LaunchRequest, ProcessGroup},
 };
 use emacs::{Env, IntoLisp as _, Result, Value, defun};
-use tokio::sync::oneshot;
+use tokio::{net::unix::pipe as unix_pipe, sync::oneshot};
 
 #[derive(Clone, Default)]
 struct ProcessGroupLauncher {
@@ -148,6 +148,140 @@ fn init(_: &Env) -> Result<()> {
 type CommandOutput = (Vec<u8>, Vec<u8>, u8, bool);
 type Notifier = Arc<Mutex<Option<Box<dyn std::io::Write + Send + Sync>>>>;
 const NOTIFY_BYTE: &[u8] = b"1";
+const OUTPUT_READ_CHUNK: usize = 8192;
+const OUTPUT_DRAIN_LIMIT: usize = 64;
+
+#[derive(Clone, Copy)]
+enum OutputStream {
+    Stdout,
+    Stderr,
+}
+
+#[derive(Default)]
+struct OutputQueue {
+    events: Vec<(OutputStream, Vec<u8>)>,
+    notified: bool,
+}
+
+struct OutputSink {
+    queue: Arc<Mutex<OutputQueue>>,
+    notifier: Notifier,
+}
+
+impl Clone for OutputSink {
+    fn clone(&self) -> Self {
+        Self {
+            queue: Arc::clone(&self.queue),
+            notifier: Arc::clone(&self.notifier),
+        }
+    }
+}
+
+fn notify(notifier: &Notifier) {
+    if let Ok(mut slot) = notifier.lock()
+        && let Some(writer) = slot.as_mut()
+    {
+        let _ = writer.write_all(NOTIFY_BYTE);
+        let _ = writer.flush();
+    }
+}
+
+fn publish_output(sink: &OutputSink, stream: OutputStream, chunk: &[u8]) {
+    let should_notify = match sink.queue.lock() {
+        Ok(mut queue) => {
+            queue.events.push((stream, chunk.to_vec()));
+            if queue.notified {
+                false
+            } else {
+                queue.notified = true;
+                true
+            }
+        }
+        Err(_) => return,
+    };
+    if should_notify {
+        notify(&sink.notifier);
+    }
+}
+
+enum DrainOutcome {
+    Eof,
+    Drained,
+    Error,
+}
+
+fn drain_output(
+    reader: &unix_pipe::Receiver,
+    stream: OutputStream,
+    sink: Option<&OutputSink>,
+    bytes: &mut Vec<u8>,
+) -> DrainOutcome {
+    let mut buffer = [0_u8; OUTPUT_READ_CHUNK];
+    for _ in 0..OUTPUT_DRAIN_LIMIT {
+        match reader.try_read(&mut buffer) {
+            Ok(0) => return DrainOutcome::Eof,
+            Ok(count) => {
+                bytes.extend_from_slice(&buffer[..count]);
+                if let Some(sink) = sink {
+                    publish_output(sink, stream, &buffer[..count]);
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                return DrainOutcome::Drained;
+            }
+            Err(_) => return DrainOutcome::Error,
+        }
+    }
+    DrainOutcome::Drained
+}
+
+async fn read_pipe(
+    reader: unix_pipe::Receiver,
+    stream: OutputStream,
+    sink: Option<OutputSink>,
+    mut stop: oneshot::Receiver<()>,
+) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    loop {
+        match drain_output(&reader, stream, sink.as_ref(), &mut bytes) {
+            DrainOutcome::Eof | DrainOutcome::Error => return bytes,
+            DrainOutcome::Drained => {}
+        }
+        tokio::select! {
+            biased;
+            _ = &mut stop => {
+                let Ok(fd) = reader.into_nonblocking_fd() else {
+                    return bytes;
+                };
+                let mut file = std::fs::File::from(fd);
+                let mut buffer = [0_u8; OUTPUT_READ_CHUNK];
+                let mut drained = 0;
+                while drained < OUTPUT_DRAIN_LIMIT {
+                    match file.read(&mut buffer) {
+                        Ok(0) => return bytes,
+                        Ok(count) => {
+                            bytes.extend_from_slice(&buffer[..count]);
+                            if let Some(sink) = sink.as_ref() {
+                                publish_output(sink, stream, &buffer[..count]);
+                            }
+                            drained += 1;
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => break,
+                        Err(_) => return bytes,
+                    }
+                }
+                return bytes;
+            }
+            ready = reader.readable() => {
+                if ready.is_err() {
+                    return bytes;
+                }
+            }
+        }
+    }
+}
 
 struct AsyncJob {
     cancel: Option<oneshot::Sender<()>>,
@@ -170,6 +304,7 @@ struct ActiveSession {
     job: Option<AsyncJob>,
     groups: Arc<Mutex<Vec<i32>>>,
     notifier: Notifier,
+    output: Arc<Mutex<OutputQueue>>,
 }
 
 struct SessionHandle {
@@ -236,31 +371,69 @@ async fn build_shell(
     Ok((shell, groups))
 }
 
+struct CommandPipes {
+    params: brush_core::ExecutionParameters,
+    stdout_stop: oneshot::Sender<()>,
+    stderr_stop: oneshot::Sender<()>,
+    stdout_task: tokio::task::JoinHandle<Vec<u8>>,
+    stderr_task: tokio::task::JoinHandle<Vec<u8>>,
+}
+
+impl CommandPipes {
+    fn new(
+        shell: &BrushShell,
+        sink: Option<OutputSink>,
+    ) -> std::result::Result<Self, brush_core::Error> {
+        let (stdout_tx, stdout_rx) = unix_pipe::pipe()?;
+        let (stderr_tx, stderr_rx) = unix_pipe::pipe()?;
+        let stdout_file = std::fs::File::from(stdout_tx.into_blocking_fd()?);
+        let stderr_file = std::fs::File::from(stderr_tx.into_blocking_fd()?);
+        let mut params = shell.default_exec_params();
+        params.set_fd(OpenFiles::STDOUT_FD, OpenFile::File(Arc::new(stdout_file)));
+        params.set_fd(OpenFiles::STDERR_FD, OpenFile::File(Arc::new(stderr_file)));
+        let (stdout_stop, stdout_stop_rx) = oneshot::channel();
+        let (stderr_stop, stderr_stop_rx) = oneshot::channel();
+        let stdout_task = tokio::spawn(read_pipe(
+            stdout_rx,
+            OutputStream::Stdout,
+            sink.clone(),
+            stdout_stop_rx,
+        ));
+        let stderr_task = tokio::spawn(read_pipe(
+            stderr_rx,
+            OutputStream::Stderr,
+            sink,
+            stderr_stop_rx,
+        ));
+        Ok(Self {
+            params,
+            stdout_stop,
+            stderr_stop,
+            stdout_task,
+            stderr_task,
+        })
+    }
+
+    async fn finish(self) -> (Vec<u8>, Vec<u8>) {
+        let _ = self.stdout_stop.send(());
+        let _ = self.stderr_stop.send(());
+        let stdout = self.stdout_task.await.unwrap_or_default();
+        let stderr = self.stderr_task.await.unwrap_or_default();
+        (stdout, stderr)
+    }
+}
+
 async fn run_command(
     shell: &mut BrushShell,
     command: String,
 ) -> std::result::Result<CommandOutput, brush_core::Error> {
-    // Regular files avoid the pipe EOF hang when a background job keeps a
-    // descriptor open past the end of the foreground command.
-    let stdout_file = tempfile::NamedTempFile::new()?;
-    let stderr_file = tempfile::NamedTempFile::new()?;
-    let mut params = shell.default_exec_params();
-    params.set_fd(
-        OpenFiles::STDOUT_FD,
-        OpenFile::File(Arc::new(stdout_file.reopen()?)),
-    );
-    params.set_fd(
-        OpenFiles::STDERR_FD,
-        OpenFile::File(Arc::new(stderr_file.reopen()?)),
-    );
-
-    let result = shell
-        .run_string(command, &SourceInfo::default(), &params)
-        .await;
-    drop(params);
-
-    let stdout = std::fs::read(stdout_file.path())?;
-    let stderr = std::fs::read(stderr_file.path())?;
+    let pipes = CommandPipes::new(shell, None)?;
+    let source = SourceInfo::default();
+    let result = {
+        let future = shell.run_string(command, &source, &pipes.params);
+        future.await
+    };
+    let (stdout, stderr) = pipes.finish().await;
     let result = result?;
     Ok((stdout, stderr, u8::from(result.exit_code), result.is_exit()))
 }
@@ -272,20 +445,42 @@ async fn run_job(
     outcome: Arc<Mutex<Option<JobOutcome>>>,
     groups: Arc<Mutex<Vec<i32>>>,
     notifier: Notifier,
+    output: Arc<Mutex<OutputQueue>>,
 ) {
     enum RunResult {
         Finished(std::result::Result<CommandOutput, String>),
         Cancelled,
     }
 
-    let result = {
-        let future = run_command(&mut shell, command);
-        tokio::pin!(future);
-        tokio::select! {
-            result = &mut future => RunResult::Finished(
-                result.map_err(|err| format!("brush execution failed: {err}")),
-            ),
-            _ = cancel => RunResult::Cancelled,
+    let sink = OutputSink {
+        queue: output,
+        notifier: Arc::clone(&notifier),
+    };
+    let result = match CommandPipes::new(&shell, Some(sink)) {
+        Err(err) => RunResult::Finished(Err(format!("brush execution failed: {err}"))),
+        Ok(pipes) => {
+            let source = SourceInfo::default();
+            let shell_outcome = {
+                let future = shell.run_string(command, &source, &pipes.params);
+                tokio::pin!(future);
+                tokio::select! {
+                    result = &mut future => Some(result),
+                    _ = cancel => None,
+                }
+            };
+            let (stdout, stderr) = pipes.finish().await;
+            match shell_outcome {
+                Some(Ok(result)) => RunResult::Finished(Ok((
+                    stdout,
+                    stderr,
+                    u8::from(result.exit_code),
+                    result.is_exit(),
+                ))),
+                Some(Err(err)) => {
+                    RunResult::Finished(Err(format!("brush execution failed: {err}")))
+                }
+                None => RunResult::Cancelled,
+            }
         }
     };
     let outcome_value = match result {
@@ -301,17 +496,12 @@ async fn run_job(
     if let Ok(mut slot) = outcome.lock() {
         *slot = Some(outcome_value);
     }
-    if let Ok(mut slot) = notifier.lock()
-        && let Some(writer) = slot.as_mut()
-    {
-        let _ = writer.write_all(NOTIFY_BYTE);
-        let _ = writer.flush();
-    }
+    notify(&notifier);
 }
 
 fn start_session(directory: Option<String>) -> Result<SessionHandle> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
+        .worker_threads(2)
         .thread_name("brush-module")
         .enable_all()
         .build()
@@ -330,6 +520,7 @@ fn start_session(directory: Option<String>) -> Result<SessionHandle> {
             job: None,
             groups,
             notifier: Arc::new(Mutex::new(None)),
+            output: Arc::new(Mutex::new(OutputQueue::default())),
         }),
     })
 }
@@ -366,12 +557,17 @@ fn session_run<'e>(
         if active.job.is_some() {
             return Err(emacs::Error::msg("brush session is busy"));
         }
+        if let Ok(mut queue) = active.output.lock() {
+            queue.events.clear();
+            queue.notified = false;
+        }
         let ActiveSession {
             shell: shell_slot,
             runtime,
             job: _,
             groups,
             notifier: _,
+            output: _,
         } = active;
         let shell = shell_slot
             .as_mut()
@@ -441,6 +637,11 @@ fn session_run_async(session: &mut SessionHandle, command: String) -> Result<()>
         .ok_or_else(|| emacs::Error::msg("brush session is busy"))?;
     let groups = Arc::clone(&active.groups);
     let notifier = Arc::clone(&active.notifier);
+    let output = Arc::clone(&active.output);
+    if let Ok(mut queue) = output.lock() {
+        queue.events.clear();
+        queue.notified = false;
+    }
     clear_groups(&groups);
     let outcome = Arc::new(Mutex::new(None));
     let task_outcome = Arc::clone(&outcome);
@@ -452,6 +653,7 @@ fn session_run_async(session: &mut SessionHandle, command: String) -> Result<()>
         task_outcome,
         groups,
         notifier,
+        output,
     ));
     active.job = Some(AsyncJob {
         cancel: Some(cancel),
@@ -516,6 +718,37 @@ fn session_poll<'e>(env: &'e Env, session: &mut SessionHandle) -> Result<Value<'
             env.list(&values)
         }
     }
+}
+
+/// Return and clear SESSION's pending output chunks.
+///
+/// Each chunk is a list (STREAM BYTES), where STREAM is `stdout` or
+/// `stderr` and BYTES is a unibyte string.
+#[defun]
+fn session_take_output<'e>(env: &'e Env, session: &mut SessionHandle) -> Result<Value<'e>> {
+    let events = {
+        let active = session
+            .session
+            .as_mut()
+            .ok_or_else(|| emacs::Error::msg("brush session is closed"))?;
+        let mut queue = active
+            .output
+            .lock()
+            .map_err(|_| emacs::Error::msg("brush output lock is poisoned"))?;
+        queue.notified = false;
+        std::mem::take(&mut queue.events)
+    };
+    let mut pairs = Vec::with_capacity(events.len());
+    for (stream, bytes) in events {
+        let symbol = match stream {
+            OutputStream::Stdout => "stdout",
+            OutputStream::Stderr => "stderr",
+        };
+        let stream_value = env.intern(symbol)?;
+        let bytes_value = bytes.into_lisp(env)?;
+        pairs.push(env.list([stream_value, bytes_value])?);
+    }
+    env.list(&pairs)
 }
 
 /// Ask SESSION's running async execution to cancel.

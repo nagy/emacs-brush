@@ -247,6 +247,104 @@
                          "sync\n")))
       (brush-session-close session))))
 
+(ert-deftest brush-test-async-streams-output-updates ()
+  "Async runs stream ordered output chunks to the update callback."
+  (let* ((session (brush-session-start))
+         (done nil)
+         (updates 0)
+         (execution
+          (brush-session-run-async
+           session
+           "echo out; sleep 0.15; echo err >&2; sleep 0.15; echo end"
+           (lambda (execution) (setq done execution))
+           (lambda (_execution) (setq updates (1+ updates))))))
+    (unwind-protect
+        (progn
+          (should (brush-test--wait
+                   (lambda ()
+                     (and (> updates 0)
+                          (let ((streams (mapcar #'car
+                                                 (brush-execution-output
+                                                  execution))))
+                            (member 'stdout streams))))))
+          (should-not done)
+          (should (brush-test--wait (lambda () done)))
+          (should (equal (brush-execution-stdout execution) "out\nend\n"))
+          (should (equal (brush-execution-stderr execution) "err\n"))
+          (should (equal (mapcar #'car (brush-execution-output execution))
+                         '(stdout stderr stdout)))
+          (should (equal (mapcar #'cdr (brush-execution-output execution))
+                         '("out\n" "err\n" "end\n"))))
+      (brush-session-close session))))
+
+(ert-deftest brush-test-update-callback-close-leaves-cancelled ()
+  "Closing the session from the update callback cancels once."
+  (let* ((session (brush-session-start))
+         (callbacks 0)
+         (execution
+          (brush-session-run-async
+           session "echo out; sleep 0.2; echo more"
+           (lambda (_execution) (setq callbacks (1+ callbacks)))
+           (lambda (_execution) (brush-session-close session)))))
+    (unwind-protect
+        (progn
+          (should (brush-test--wait (lambda () (= callbacks 1))))
+          (sleep-for 0.1)
+          (should (= callbacks 1))
+          (should (eq (brush-execution-state execution) 'cancelled))
+          (should-not (brush-execution-error execution)))
+      (brush-session-close session))))
+
+(ert-deftest brush-test-async-continuous-background-does-not-block ()
+  "A continuously writing background job does not delay completion."
+  (let ((session (brush-session-start))
+        (start (float-time))
+        (done nil))
+    (unwind-protect
+        (progn
+          (brush-session-run-async
+           session "yes &" (lambda (execution) (setq done execution)))
+          (should (brush-test--wait (lambda () done) 2))
+          (should (< (- (float-time) start) 2.0))
+          (should (eq (brush-execution-state done) 'done)))
+      (brush-session-close session))))
+
+(ert-deftest brush-test-async-cancel-keeps-partial-output ()
+  "Cancelling keeps output that already streamed."
+  (let ((session (brush-session-start))
+        (done nil))
+    (unwind-protect
+        (let ((execution
+               (brush-session-run-async
+                session "echo before; sleep 5"
+                (lambda (execution) (setq done execution)))))
+          (should (brush-test--wait
+                   (lambda ()
+                     (member 'stdout
+                             (mapcar #'car
+                                     (brush-execution-output execution))))))
+          (should (brush-session-cancel session))
+          (should (brush-test--wait (lambda () done)))
+          (should (eq (brush-execution-state done) 'cancelled))
+          (should (member "before\n"
+                          (mapcar #'cdr
+                                  (brush-execution-output execution)))))
+      (brush-session-close session))))
+
+(ert-deftest brush-test-async-background-does-not-block ()
+  "An async background job does not delay the execution."
+  (let ((session (brush-session-start))
+        (start (float-time))
+        (done nil))
+    (unwind-protect
+        (progn
+          (brush-session-run-async
+           session "sleep 3 &" (lambda (execution) (setq done execution)))
+          (should (brush-test--wait (lambda () done) 2))
+          (should (< (- (float-time) start) 2.0))
+          (should (eq (brush-execution-state done) 'done)))
+      (brush-session-close session))))
+
 (ert-deftest brush-test-async-cancel-and-close ()
   "Cancelling drops the active command, clears the queue and keeps the shell."
   (let ((session (brush-session-start))
