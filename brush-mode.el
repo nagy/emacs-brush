@@ -49,6 +49,7 @@
 (require 'brush)
 
 (declare-function list-mode-evil-mode "list-mode-evil" (&optional arg))
+(declare-function tired-shorten-path "tired-core")
 
 (defgroup brush nil
   "Drive brush shell sessions from Emacs."
@@ -369,12 +370,19 @@ parent face."
        (brush-session-handle brush-mode--session)
        t))
 
+(defun brush-mode--prompt-directory (cwd)
+  "Return CWD shortened for the prompt."
+  (let ((directory (abbreviate-file-name cwd)))
+    (if (fboundp 'tired-shorten-path)
+        (tired-shorten-path directory)
+      directory)))
+
 (defun brush-mode--prompt-prefix ()
   "Return the read-only prompt prefix."
   (let ((cwd (and brush-mode--session
                   (brush-session-cwd brush-mode--session))))
     (if (and (stringp cwd) (not (string-empty-p cwd)))
-        (concat (propertize (abbreviate-file-name cwd)
+        (concat (propertize (brush-mode--prompt-directory cwd)
                             'face 'dired-directory)
                 " $ ")
       "$ ")))
