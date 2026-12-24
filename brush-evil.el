@@ -28,10 +28,13 @@
 ;; buffer while `brush-evil-auto-enable' holds, which is the default.
 ;;
 ;; Evil state stays under user control: the layer does not switch
-;; between insert and normal as point moves.  The normal state mirrors
-;; the table keys of `list-mode-evil': TAB toggles output, RET visits
-;; or recalls the command, d opens details, o visits in another
-;; window, and the zo/zc/za/zR/zM keys expand and collapse output.
+;; between insert and normal as point moves.  Insert commands jump to
+;; the prompt and enter Insert state: i, a, A and O go to the end of
+;; the prompt input, while I and gI go to its beginning.  The normal
+;; state mirrors the table keys of `list-mode-evil': TAB toggles
+;; output, RET visits or recalls the command, d opens details, o visits
+;; in another window, and the zo/zc/za/zR/zM keys expand and collapse
+;; output.
 ;; On the prompt line, RET submits the command in normal state too,
 ;; through the prompt module of `list-mode'.
 ;; G also scrolls its target line to the bottom of the window; other
@@ -49,9 +52,12 @@
 
 (declare-function evil-define-minor-mode-key "evil" (state mode key def))
 (declare-function evil-goto-line "evil-commands" (count))
+(declare-function evil-insert "evil-commands" (count &optional vcount skip-empty-lines))
 (declare-function evil-scroll-line-to-bottom "evil-commands" (count))
 (declare-function evil-set-command-properties "evil-common" (command &rest properties))
 (declare-function list-mode-evil-mode "list-mode-evil" (&optional arg))
+(declare-function list-mode-prompt-focus "list-mode-prompt" ())
+(declare-function list-mode-prompt-input-start "list-mode-prompt" ())
 (declare-function list-mode-prompt-submit "list-mode-prompt" ())
 
 (unless (fboundp 'evil-define-minor-mode-key)
@@ -72,11 +78,39 @@
                              :repeat 'motion
                              :keep-visual t)
 
+(defun brush-evil--insert-at-prompt (beginning)
+  "Enter Insert state in the prompt.
+Move to the beginning of the prompt input when BEGINNING is non-nil,
+otherwise to its end."
+  (let ((start (list-mode-prompt-input-start)))
+    (unless start
+      (user-error "The prompt is not editable"))
+    (list-mode-prompt-focus)
+    (when beginning
+      (goto-char start))
+    (evil-insert 1)))
+
+(defun brush-evil-insert-at-prompt-end ()
+  "Move to the end of the prompt input and enter Insert state."
+  (interactive)
+  (brush-evil--insert-at-prompt nil))
+
+(defun brush-evil-insert-at-prompt-start ()
+  "Move to the beginning of the prompt input and enter Insert state."
+  (interactive)
+  (brush-evil--insert-at-prompt t))
+
 (evil-define-minor-mode-key 'normal 'list-mode-prompt-local-mode
                             (kbd "RET") #'list-mode-prompt-submit)
 
 (defvar brush-evil-keys
   '(([remap evil-goto-line] . brush-evil-goto-line)
+    ([remap evil-insert] . brush-evil-insert-at-prompt-end)
+    ([remap evil-append] . brush-evil-insert-at-prompt-end)
+    ([remap evil-insert-line] . brush-evil-insert-at-prompt-start)
+    ([remap evil-append-line] . brush-evil-insert-at-prompt-end)
+    ([remap evil-insert-0-line] . brush-evil-insert-at-prompt-start)
+    ([remap evil-open-above] . brush-evil-insert-at-prompt-end)
     ([remap evil-ret] . list-mode-visit-row)
     ([remap evil-open-below] . list-mode-visit-row-other-window)
     ([remap evil-change-whole-line] . list-mode-sort)

@@ -109,6 +109,7 @@ When evil loads, ~brush-evil-auto-setup~ loads the layer and enables ~brush-evil
 Evil state stays under user control: the layer does not switch between insert and normal as point moves.
 It mirrors the table bindings of ~list-mode-evil~ in normal state and turns ~list-mode-evil-mode~ off in brush buffers.
 ~RET~ on the prompt line submits the command in normal state as well.
+~i~, ~a~, ~A~ and ~O~ jump to the end of the prompt input and enter insert state, and ~I~ and ~gI~ jump to its beginning and enter insert state.
 ~G~ walks to its target line and scrolls that line to the bottom of the window.
 
 #+begin_src elisp

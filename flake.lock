@@ -42,11 +42,11 @@
         "treefmt-nix": "treefmt-nix"
       },
       "locked": {
-        "lastModified": 1798058040,
-        "narHash": "sha256-fK3JL+xV4YcOshM31DiLCGB9mfTflk3XrQ7P9X6ZmEs=",
+        "lastModified": 1798061356,
+        "narHash": "sha256-SiUZ5u+wrJaGVzsoJKEA1GF3645gXYyJh9V927jnEaE=",
         "owner": "nagy",
         "repo": "emacs-list-mode",
-        "rev": "0a171c5a6d0cb02be583fce80beabbea9755b8b8",
+        "rev": "30ece5002d0ba7fe600b91ae348e29a4da8f3945",
         "type": "github"
       },
       "original": {
