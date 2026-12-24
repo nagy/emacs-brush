@@ -87,6 +87,7 @@ Output cleanup strips ANSI escapes and control characters, processes carriage re
 ~brush-output-line-limit~, default 1000, caps the child rows per stream and adds a summary child row; the detail buffer keeps the full output.
 
 The ~exit~ command records its row, cancels queued commands, keeps the table and turns the prompt read-only as ended.
+~save-buffer~ clears the modified flag without asking for a file to save.
 ~C-x x g~ (~revert-buffer-quick~) resets the buffer through ~revert-buffer-function~: it closes the current session, starts a fresh shell in the same working directory and clears the table, command history and prompt.
 ~M-x brush-revert~ does the same.
 ~M-x brush-jump~ changes the session to its parent directory and refreshes the prompt.

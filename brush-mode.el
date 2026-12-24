@@ -438,6 +438,11 @@ so `find-file' continues to its normal directory handler."
         (brush-mode--refresh))
       (current-buffer))))
 
+(defun brush-mode--skip-save ()
+  "Treat the brush buffer as saved without writing a file."
+  (set-buffer-modified-p nil)
+  t)
+
 (defun brush-mode--recall-command (command)
   "Put COMMAND into the prompt for editing without executing it."
   (unless (brush-mode--session-live-p)
@@ -596,6 +601,7 @@ keymaps.
   ;; installs its own bindings.
   (add-hook 'brush-mode-hook #'brush-mode--disable-parent-evil nil t)
   (add-hook 'kill-buffer-hook #'brush-mode--kill-buffer nil t)
+  (add-hook 'write-contents-functions #'brush-mode--skip-save nil t)
   (setq-local list-mode-prompt-prefix-function
               #'brush-mode--prompt-prefix)
   (setq-local list-mode-prompt-submit-function

@@ -680,6 +680,16 @@
                                 (file-truename child))))))))
       (delete-directory root t))))
 
+(ert-deftest brush-mode-save-buffer-does-not-prompt ()
+  "`save-buffer' clears the modified flag without asking for a file."
+  (brush-mode-test--with-buffer
+    (set-buffer-modified-p t)
+    (cl-letf (((symbol-function 'read-file-name)
+               (lambda (&rest _) (error "save-buffer prompted"))))
+      (save-buffer))
+    (should-not buffer-file-name)
+    (should-not (buffer-modified-p))))
+
 (ert-deftest brush-mode-find-directory-falls-back-when-closed-or-busy ()
   "The directory handler declines when the session cannot chdir."
   (let ((directory (make-temp-file "brush-mode-find-fallback-" t)))
