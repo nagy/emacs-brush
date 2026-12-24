@@ -694,7 +694,7 @@ keymaps.
   :group 'brush
   :interactive nil
   (setq-local list-mode-columns
-              (vector '("Time" 8 nil :face brush-date)
+              (vector '("Time" 8 nil :face brush-date :min-width 8)
                       (list (propertize "?" 'help-echo "Status") 1 nil)
                       '("Command" 0 nil)))
   (setq-local list-mode-default-sort-key nil)
@@ -724,6 +724,7 @@ keymaps.
   (setq-local list-mode-prompt-disabled-text "[session ended]")
   (list-mode-init)
   (list-mode-prompt-mode 1)
+  (visual-line-mode 1)
   (brush-mode--refresh))
 
 ;;;###autoload

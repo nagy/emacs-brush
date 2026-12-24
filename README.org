@@ -64,6 +64,7 @@ The shell runs inside Emacs, so process-wide builtins (~exec~, ~suspend~, ~kill~
 The shell starts in the invoking buffer's ~default-directory~.
 The buffer's ~default-directory~ follows the session's working directory after each change.
 ~brush-mode~ derives from ~list-mode~ and shows each executed command as one expandable row of a tabulated list with ~Time~, ~?~ and ~Command~ columns, oldest first and with no sorting.
+The ~Time~ column stays at least 8 characters wide, and ~visual-line-mode~ is enabled in brush buffers.
 A zero status uses the ~success~ face and a non-zero status uses the ~error~ face.
 
 #+begin_src elisp
