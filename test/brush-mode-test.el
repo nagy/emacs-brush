@@ -12,6 +12,7 @@
 ;;; Code:
 
 (require 'ert)
+(require 'bookmark)
 (require 'cl-lib)
 (require 'brush-mode)
 
@@ -577,6 +578,122 @@
                          (file-name-as-directory
                           (file-truename child))))))))
       (delete-directory root t))))
+
+(ert-deftest brush-mode-find-file-directory-changes-session-directory ()
+  "`find-file' on a directory in brush mode cds instead of opening Dired."
+  (let* ((root (make-temp-file "brush-mode-find-dir-" t))
+         (child (expand-file-name "child" root)))
+    (unwind-protect
+        (progn
+          (make-directory child)
+          (let ((default-directory (file-name-as-directory root)))
+            (brush-mode-test--with-buffer
+              (let ((session brush-mode--session)
+                    (buffer (current-buffer)))
+                (call-interactively
+                 (lambda () (interactive) (find-file child)))
+                (should (eq (current-buffer) buffer))
+                (should-not (derived-mode-p 'dired-mode))
+                (should (= (seq-length session) 0))
+                (should (equal (file-name-as-directory
+                                (file-truename (brush-session-cwd session)))
+                               (file-name-as-directory
+                                (file-truename child))))
+                (should (equal (file-name-as-directory
+                                (file-truename default-directory))
+                               (file-name-as-directory
+                                (file-truename child))))
+                (call-interactively #'brush-undo-jump)
+                (should (equal (file-name-as-directory
+                                (file-truename (brush-session-cwd session)))
+                               (file-name-as-directory
+                                (file-truename root))))))))
+      (delete-directory root t))))
+
+(ert-deftest brush-mode-find-directory-expands-abbreviated-path ()
+  "An abbreviated directory path is expanded before changing the session."
+  (let* ((root (make-temp-file "brush-mode-find-home-" t))
+         (child (expand-file-name "child" root))
+         (seen nil)
+         (process-environment
+          (cons (format "HOME=%s" root) process-environment)))
+    (unwind-protect
+        (progn
+          (make-directory child)
+          (cl-letf (((symbol-function 'brush-session-chdir)
+                     (lambda (_session directory)
+                       (setq seen directory)
+                       child)))
+            (brush-mode-test--with-buffer
+              (should (brush-mode--find-directory "~/child"))
+              (should (equal seen child)))))
+      (delete-directory root t))))
+
+(ert-deftest brush-mode-find-file-regular-file-visits-file ()
+  "`find-file' on a regular file in brush mode still visits the file."
+  (let* ((root (make-temp-file "brush-mode-find-file-" t))
+         (file (expand-file-name "note.txt" root))
+         (file-buffer nil))
+    (unwind-protect
+        (progn
+          (with-temp-file file (insert "hello"))
+          (let ((default-directory (file-name-as-directory root)))
+            (brush-mode-test--with-buffer
+              (let ((brush-buffer (current-buffer)))
+                (call-interactively
+                 (lambda () (interactive) (find-file file)))
+                (setq file-buffer (current-buffer))
+                (should-not (eq file-buffer brush-buffer))
+                (should (equal buffer-file-name file))
+                (should-not (derived-mode-p 'dired-mode))))))
+      (when (buffer-live-p file-buffer)
+        (kill-buffer file-buffer))
+      (delete-directory root t))))
+
+(ert-deftest brush-mode-bookmark-directory-changes-session-directory ()
+  "Jumping to a directory bookmark in brush mode cds into it."
+  (let* ((root (make-temp-file "brush-mode-bookmark-" t))
+         (child (expand-file-name "child" root)))
+    (unwind-protect
+        (progn
+          (make-directory child)
+          (let ((default-directory (file-name-as-directory root))
+                (bookmark-automatically-show-annotations nil)
+                (bookmark-fringe-mark nil))
+            (brush-mode-test--with-buffer
+              (let ((session brush-mode--session)
+                    (buffer (current-buffer))
+                    (record (list "brush-test-dir"
+                                  (cons 'filename
+                                        (file-name-as-directory child))
+                                  (cons 'position 1))))
+                (bookmark-jump record)
+                (should (eq (current-buffer) buffer))
+                (should-not (derived-mode-p 'dired-mode))
+                (should (equal (file-name-as-directory
+                                (file-truename (brush-session-cwd session)))
+                               (file-name-as-directory
+                                (file-truename child))))
+                (should (equal (file-name-as-directory
+                                (file-truename default-directory))
+                               (file-name-as-directory
+                                (file-truename child))))))))
+      (delete-directory root t))))
+
+(ert-deftest brush-mode-find-directory-falls-back-when-closed-or-busy ()
+  "The directory handler declines when the session cannot chdir."
+  (let ((directory (make-temp-file "brush-mode-find-fallback-" t)))
+    (unwind-protect
+        (brush-mode-test--with-buffer
+          (let ((session brush-mode--session))
+            (brush-session-run-async session "sleep 5" #'ignore)
+            (should-not (brush-mode--find-directory directory))
+            (should (brush-session-cancel session))
+            (should (brush-mode-test--wait
+                     (lambda () (not (brush-session-busy-p session)))))
+            (brush-session-close session)
+            (should-not (brush-mode--find-directory directory))))
+      (delete-directory directory t))))
 
 (ert-deftest brush-mode-undo-jump-refuses-without-history-and-closed ()
   "`brush-undo-jump' signals with no history, after exit and outside brush."

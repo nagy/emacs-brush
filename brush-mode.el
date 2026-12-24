@@ -425,6 +425,19 @@ parent face."
           (list-mode-reprint)
         (list-mode-set-rows rows)))))
 
+(defun brush-mode--find-directory (directory)
+  "Change the brush session to DIRECTORY and return the brush buffer.
+Return nil when the session is closed or busy, or DIRECTORY is remote,
+so `find-file' continues to its normal directory handler."
+  (let ((directory (expand-file-name directory)))
+    (when (and (brush-mode--session-live-p)
+               (not (brush-session-busy-p brush-mode--session))
+               (not (file-remote-p directory)))
+      (unwind-protect
+          (brush-session-chdir brush-mode--session directory)
+        (brush-mode--refresh))
+      (current-buffer))))
+
 (defun brush-mode--recall-command (command)
   "Put COMMAND into the prompt for editing without executing it."
   (unless (brush-mode--session-live-p)
@@ -576,6 +589,8 @@ keymaps.
   (setq-local brush-mode--row-cache-settings nil)
   (setq-local brush-mode--closing nil)
   (setq-local brush-mode--paint-timer nil)
+  (setq-local find-directory-functions
+              (cons #'brush-mode--find-directory find-directory-functions))
   ;; The parent hook runs after the body, so the brush hook disables
   ;; `list-mode-evil-mode' after it and the optional brush-evil layer
   ;; installs its own bindings.

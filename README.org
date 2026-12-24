@@ -93,6 +93,7 @@ The ~exit~ command records its row, cancels queued commands, keeps the table and
 Each Emacs-invoked directory change is recorded; shell commands that change the working directory clear the records.
 ~M-x brush-undo-jump~ (~C-c C-u~) returns to the directory before the last recorded change, signals when none is left, and refreshes the prompt.
 The mode map remaps ~dired-jump~ and ~tired-jump~ to ~brush-jump~.
+In a brush buffer, ~find-file~ on a directory changes the session to that directory instead of visiting Dired; this also covers directory bookmarks.
 Killing the buffer closes the session and cancels active and queued commands, invoking pending callbacks.
 Reopening a new ~M-x brush~ starts another session and advances the counter.
 
