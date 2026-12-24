@@ -516,7 +516,9 @@ and clears the table, command history and prompt."
 (defvar-keymap brush-mode-map
   :doc "Keymap of `brush-mode'."
   :parent list-mode-map
-  "C-c C-c" #'brush-cancel)
+  "C-c C-c" #'brush-cancel
+  "<remap> <dired-jump>" #'brush-jump
+  "<remap> <tired-jump>" #'brush-jump)
 
 (defun brush-mode--disable-parent-evil ()
   "Keep the parent `list-mode-evil-mode' off in a brush buffer."

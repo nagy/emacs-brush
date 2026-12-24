@@ -66,6 +66,8 @@
     (should list-mode-prompt-mode)
     (should (list-mode-prompt-in-prompt-p))
     (should (eq (key-binding (kbd "C-c C-c")) 'brush-cancel))
+    (should (eq (lookup-key brush-mode-map [remap dired-jump]) #'brush-jump))
+    (should (eq (lookup-key brush-mode-map [remap tired-jump]) #'brush-jump))
     (should (eq revert-buffer-function 'brush-revert))
     (should-error (list-mode-set-sort "Command"))))
 
