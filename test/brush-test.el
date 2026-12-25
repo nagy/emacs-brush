@@ -22,6 +22,16 @@
       (sleep-for 0.02))
     (funcall predicate)))
 
+(ert-deftest brush-test-same-directory-skips-truename-for-equal-paths ()
+  "Equal path strings compare equal without resolving the filesystem."
+  (let ((called nil))
+    (cl-letf (((symbol-function 'file-truename)
+               (lambda (name)
+                 (setq called t)
+                 name)))
+      (should (brush--same-directory-p "/tmp/" "/tmp/"))
+      (should-not called))))
+
 (ert-deftest brush-test-session-run-and-history ()
   "Run commands in one session, keep state and record executions in order."
   (let ((session (brush-session-start)))

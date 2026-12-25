@@ -298,10 +298,11 @@ current buffer's `default-directory'."
   "Return non-nil when FIRST and SECOND name the same directory."
   (and (stringp first)
        (stringp second)
-       (condition-case nil
-           (equal (file-name-as-directory (file-truename first))
-                  (file-name-as-directory (file-truename second)))
-         (error (equal first second)))))
+       (or (equal first second)
+           (condition-case nil
+               (equal (file-name-as-directory (file-truename first))
+                      (file-name-as-directory (file-truename second)))
+             (error nil)))))
 
 (defun brush--update-cwd (session handle &optional keep-history)
   "Update SESSION's working directory from native HANDLE.
