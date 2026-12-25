@@ -38,6 +38,10 @@
   (list-mode-prompt-set-input command)
   (list-mode-prompt-submit))
 
+(defun brush-mode-test--raw (string)
+  "Return STRING encoded as unibyte UTF-8 bytes."
+  (encode-coding-string string 'utf-8))
+
 (defun brush-mode-test--wait-idle ()
   "Wait for the current buffer's session to finish all queued work."
   (should (brush-mode-test--wait
@@ -250,6 +254,135 @@
                                 (brush-output-row-text (car (last children)))))
         (should (string-match-p "5" (cdr (assoc "Stdout" details))))
         (should (= (length (list-mode-visible-rows)) 4))))))
+
+(ert-deftest brush-mode-sniffs-known-binary-output ()
+  "Known signatures, NUL bytes and short control output classify binary."
+  (let ((state (brush-mode-output-state-create)))
+    (brush-mode--output-state-feed
+     state 'stdout (brush-mode-test--raw "%PDF-1.4\nbody\n"))
+    (let ((sniff (brush-mode--output-state-sniff state 'stdout)))
+      (should (eq (brush-mode-sniff-kind sniff) 'binary))
+      (should (equal (brush-mode-sniff-label sniff) "PDF"))
+      (should (= (brush-mode-sniff-bytes sniff) 14))
+      (should (equal (brush-mode--binary-summary-text sniff)
+                     "[binary output: 14 bytes, PDF]"))
+      (should-not (brush-mode-output-state-lines-reversed state))))
+  (let ((state (brush-mode-output-state-create)))
+    (brush-mode--output-state-feed
+     state 'stdout (unibyte-string ?a 0 ?b ?\n))
+    (should (brush-mode--output-state-binary-p state 'stdout))
+    (should-not (brush-mode-output-state-lines-reversed state)))
+  (let ((state (brush-mode-output-state-create)))
+    (brush-mode--output-state-feed
+     state 'stdout (unibyte-string 1 2 3))
+    (brush-mode--output-state-finish-sniff state)
+    (should (brush-mode--output-state-binary-p state 'stdout))
+    (should-not (brush-mode-output-state-stdout-pending state))))
+
+(ert-deftest brush-mode-sniffs-signatures-across-chunks ()
+  "A signature split across chunks is still detected."
+  (let ((state (brush-mode-output-state-create)))
+    (brush-mode--output-state-feed state 'stdout (unibyte-string ?% ?P))
+    (should-not (brush-mode--output-state-binary-p state 'stdout))
+    (brush-mode--output-state-feed
+     state 'stdout (unibyte-string ?D ?F ?- ?1))
+    (should (brush-mode--output-state-binary-p state 'stdout))
+    (should (equal (brush-mode-sniff-label
+                    (brush-mode--output-state-sniff state 'stdout))
+                   "PDF"))))
+
+(ert-deftest brush-mode-sniff-keeps-text-and-ansi-as-text ()
+  "Valid UTF-8 and ANSI sequences do not classify as binary."
+  (let ((state (brush-mode-output-state-create)))
+    (brush-mode--output-state-feed
+     state 'stdout (unibyte-string ?h #xc3))
+    (should-not (brush-mode--output-state-binary-p state 'stdout))
+    (brush-mode--output-state-feed
+     state 'stdout (unibyte-string #xa9 ?\n))
+    (brush-mode--output-state-feed
+     state 'stdout (concat (unibyte-string ?\e ?\[ ?3 ?1 ?m)
+                           (brush-mode-test--raw "héllo")
+                           (unibyte-string ?\e ?\[ ?0 ?m ?\n)))
+    (brush-mode--output-state-finish-sniff state)
+    (should (eq (brush-mode-sniff-kind
+                 (brush-mode--output-state-sniff state 'stdout))
+                'text))
+    (should (equal (brush-mode-output-state-lines-reversed state)
+                   (list (cons 'stdout "héllo") (cons 'stdout "hé"))))))
+
+(ert-deftest brush-mode-sniff-sees-controls-inside-escapes ()
+  "NUL and control bytes inside escape sequences still classify binary."
+  (dolist (bytes (list (list ?\e 0)
+                       (list ?\e ?\[ 0)
+                       (list ?\e ?\] 0)
+                       (list ?\e 1 ?x)))
+    (let ((state (brush-mode-output-state-create)))
+      (brush-mode--output-state-feed
+       state 'stdout (apply #'unibyte-string bytes))
+      (brush-mode--output-state-finish-sniff state)
+      (should (brush-mode--output-state-binary-p state 'stdout)))))
+
+(ert-deftest brush-mode-retracts-lines-when-output-turns-binary ()
+  "Previously stored lines disappear once a stream becomes binary."
+  (let ((state (brush-mode-output-state-create)))
+    (brush-mode--output-state-feed
+     state 'stdout (brush-mode-test--raw "first\nsecond\n"))
+    (should (= (length (brush-mode-output-state-lines-reversed state)) 2))
+    (brush-mode--output-state-feed state 'stderr
+                                  (brush-mode-test--raw "problem\n"))
+    (brush-mode--output-state-feed state 'stdout (unibyte-string 0))
+    (should (brush-mode--output-state-binary-p state 'stdout))
+    (should-not (brush-mode--output-state-binary-p state 'stderr))
+    (should (equal (brush-mode-output-state-lines-reversed state)
+                   (list (cons 'stderr "problem"))))
+    (should-not (brush-mode-output-state-stdout-pending state))))
+
+(ert-deftest brush-mode-renders-binary-output-summary ()
+  "Binary stdout collapses to a summary while stderr stays visible."
+  (brush-mode-test--with-buffer
+    (brush-mode-test--submit
+     "printf '%%PDF-1.4\\nbody\\n'; echo problem >&2")
+    (brush-mode-test--wait-idle)
+    (let* ((row (car list-mode-rows))
+           (execution (brush-execution-row-execution row))
+           (children (list-row-child-rows row))
+           (details (list-row-details row)))
+      (should (equal (brush-execution-stdout execution)
+                     "%PDF-1.4\nbody\n"))
+      (should (equal (brush-execution-stderr execution) "problem\n"))
+      (should (equal (mapcar #'brush-output-row-stream children)
+                     '("stderr" "stdout")))
+      (should (equal (mapcar #'brush-output-row-text children)
+                     '("problem" "[binary output: 14 bytes, PDF]")))
+      (should (equal (cdr (assoc "Stdout" details))
+                     "[binary output: 14 bytes, PDF]"))
+      (should (equal (cdr (assoc "Stderr" details)) "problem")))))
+
+(ert-deftest brush-mode-sniff-settings-rebuild-output-state ()
+  "Changing a binary sniff setting resets cached output state."
+  (brush-mode-test--with-buffer
+    (brush-mode-test--submit "printf '%%PDF-1.4\\nbody\\n'")
+    (brush-mode-test--wait-idle)
+    (let* ((row (car list-mode-rows))
+           (execution (brush-execution-row-execution row))
+           (id (brush-execution-id execution))
+           (old-state (gethash id brush-mode--output-states)))
+      (should (brush-mode--output-state-binary-p old-state 'stdout))
+      (let ((brush-binary-control-ratio 0.5))
+        (brush-mode--refresh)
+        (let ((new-state (gethash id brush-mode--output-states)))
+          (should-not (eq new-state old-state))
+          (should (brush-mode--output-state-binary-p new-state 'stdout)))))))
+
+(ert-deftest brush-mode-binary-details-rebuild-sniff-state ()
+  "Details update sniff state when the output state is missing."
+  (brush-mode-test--with-buffer
+    (brush-mode-test--submit "printf '%%PDF-1.4\\nbody\\n'")
+    (brush-mode-test--wait-idle)
+    (let ((row (car list-mode-rows)))
+      (clrhash brush-mode--output-states)
+      (should (equal (cdr (assoc "Stdout" (list-row-details row)))
+                     "[binary output: 14 bytes, PDF]")))))
 
 (ert-deftest brush-mode-history-and-recall ()
   "Submitting populates history and a row recalls its command."

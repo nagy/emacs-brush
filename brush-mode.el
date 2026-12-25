@@ -65,6 +65,21 @@ limit."
   :type '(choice (natnum :tag "Lines") (const :tag "No limit" nil))
   :group 'brush)
 
+(defcustom brush-binary-sniff-bytes 8192
+  "Maximum bytes inspected per output stream to detect binary data."
+  :type 'natnum
+  :group 'brush)
+
+(defcustom brush-binary-control-ratio 0.1
+  "Fraction of suspicious bytes that marks an output stream as binary.
+Suspicious bytes are disallowed control bytes and invalid UTF-8 bytes,
+counted after ignoring ANSI escape sequences.  While a command is still
+running, ratio-based detection starts after 64 inspected bytes.  Stream
+end classifies any inspected bytes unless a NUL byte or a known binary
+signature already marked the stream binary."
+  :type 'float
+  :group 'brush)
+
 ;;; Faces
 
 (defface brush-date
@@ -89,6 +104,15 @@ parent face."
   stream
   text)
 
+(cl-defstruct (brush-mode-sniff
+               (:constructor brush-mode-sniff-create))
+  "Binary detection state of one output stream."
+  (kind 'unknown)
+  label
+  (window "")
+  (scanned 0)
+  (bytes 0))
+
 (cl-defstruct (brush-mode-output-state
                (:constructor brush-mode-output-state-create))
   "Line-buffered output parsed and rendered for one execution."
@@ -99,6 +123,8 @@ parent face."
   lines-reversed
   (stdout-count 0)
   (stderr-count 0)
+  (stdout-sniff (brush-mode-sniff-create))
+  (stderr-sniff (brush-mode-sniff-create))
   terminal
   dirty)
 
@@ -206,6 +232,203 @@ parent face."
   "Return raw LINE cleaned for display."
   (brush--render-line (brush--strip-ansi (brush--decode-output line))))
 
+;;; Binary detection
+
+(defconst brush-mode--binary-sniff-min-bytes 64
+  "Minimum inspected bytes before ratio-based binary detection.")
+
+(defconst brush-mode--binary-sniff-step 256
+  "Bytes between incremental ratio scans of a growing sniff window.")
+
+(defconst brush-mode--binary-signatures
+  (list
+   (cons (unibyte-string #x25 ?P ?D ?F ?-) "PDF")
+   (cons (unibyte-string #x89 ?P ?N ?G #x0d #x0a #x1a #x0a) "PNG")
+   (cons (unibyte-string #xff #xd8 #xff) "JPEG")
+   (cons (unibyte-string ?G ?I ?F ?8 ?7 ?a) "GIF")
+   (cons (unibyte-string ?G ?I ?F ?8 ?9 ?a) "GIF")
+   (cons (unibyte-string ?P ?K #x03 #x04) "ZIP")
+   (cons (unibyte-string ?P ?K #x05 #x06) "ZIP")
+   (cons (unibyte-string ?P ?K #x07 #x08) "ZIP")
+   (cons (unibyte-string #x1f #x8b) "gzip")
+   (cons (unibyte-string ?B ?Z ?h) "bzip2")
+   (cons (unibyte-string #xfd ?7 ?z ?X ?Z #x00) "xz")
+   (cons (unibyte-string #x28 #xb5 #x2f #xfd) "zstd")
+   (cons (unibyte-string #x7f ?E ?L ?F) "ELF")
+   (cons (unibyte-string #xcf #xfa #xed #xfe) "Mach-O")
+   (cons (unibyte-string #xce #xfa #xed #xfe) "Mach-O")
+   (cons (unibyte-string #xfe #xed #xfa #xcf) "Mach-O")
+   (cons (unibyte-string #xfe #xed #xfa #xce) "Mach-O")
+   (cons (unibyte-string ?R ?a ?r ?! #x1a #x07) "RAR")
+   (cons (unibyte-string ?7 ?z #xbc #xaf #x27 #x1c) "7z")
+   (cons (unibyte-string ?O ?g ?g ?S) "Ogg")
+   (cons (unibyte-string ?f ?L ?a ?C) "FLAC")
+   (cons (unibyte-string ?S ?Q ?L ?i ?t ?e ?\s ?f ?o ?r ?m ?a ?t ?\s ?3 #x00)
+         "SQLite"))
+  "Known binary signatures as (PREFIX . LABEL) pairs.")
+
+(defun brush-mode--binary-signature (window)
+  "Return the format label when WINDOW starts with a binary signature."
+  (catch 'found
+    (dolist (entry brush-mode--binary-signatures)
+      (let ((signature (car entry)))
+        (when (and (<= (length signature) (length window))
+                   (string-prefix-p signature window))
+          (throw 'found (cdr entry)))))
+    nil))
+
+(defun brush-mode--skip-escape-sequence (string index)
+  "Return the index after the escape sequence in STRING at INDEX.
+INDEX points just past the ESC byte."
+  (let ((end (length string)))
+    (if (>= index end)
+        index
+      (let ((next (aref string index)))
+        (cond
+         ((= next ?\[)
+          (setq index (1+ index))
+          (while (and (< index end)
+                      (<= #x30 (aref string index) #x3f))
+            (setq index (1+ index)))
+          (while (and (< index end)
+                      (<= #x20 (aref string index) #x2f))
+            (setq index (1+ index)))
+          (if (and (< index end)
+                   (<= #x40 (aref string index) #x7e))
+              (1+ index)
+            index))
+         ((= next ?\])
+          (setq index (1+ index))
+          (while (and (< index end)
+                      (let ((byte (aref string index)))
+                        (and (/= byte ?\a)
+                             (or (>= byte #x20) (= byte ?\e))
+                             (not (and (= byte ?\e)
+                                       (< (1+ index) end)
+                                       (= (aref string (1+ index)) ?\\))))))
+            (setq index (1+ index)))
+          (cond
+           ((>= index end) index)
+           ((= (aref string index) ?\a) (1+ index))
+           ((and (= (aref string index) ?\e)
+                 (< (1+ index) end)
+                 (= (aref string (1+ index)) ?\\))
+            (+ index 2))
+           (t index)))
+         (t
+          (while (and (< index end)
+                      (<= #x20 (aref string index) #x2f))
+            (setq index (1+ index)))
+          (if (and (< index end)
+                   (<= #x30 (aref string index) #x7e))
+              (1+ index)
+            index)))))))
+
+(defun brush-mode--utf8-sequence-length (string index)
+  "Return the length of the UTF-8 sequence in STRING at INDEX.
+Return `incomplete' when the available bytes are a valid prefix, or nil
+when the bytes are invalid."
+  (let* ((end (length string))
+         (lead (aref string index))
+         (need (cond
+                ((and (>= lead #xc2) (<= lead #xdf)) 1)
+                ((and (>= lead #xe0) (<= lead #xef)) 2)
+                ((and (>= lead #xf0) (<= lead #xf4)) 3)
+                (t nil))))
+    (when need
+      (let ((offset 1)
+            (valid t)
+            (incomplete nil))
+        (while (and (<= offset need) valid (not incomplete))
+          (let ((position (+ index offset)))
+            (if (>= position end)
+                (setq incomplete t)
+              (let* ((byte (aref string position))
+                     (low (cond
+                           ((and (= offset 1) (= lead #xe0)) #xa0)
+                           ((and (= offset 1) (= lead #xed)) #x80)
+                           ((and (= offset 1) (= lead #xf0)) #x90)
+                           ((and (= offset 1) (= lead #xf4)) #x80)
+                           (t #x80)))
+                     (high (cond
+                            ((and (= offset 1) (= lead #xed)) #x9f)
+                            ((and (= offset 1) (= lead #xf4)) #x8f)
+                            (t #xbf))))
+                (if (<= low byte high)
+                    (setq offset (1+ offset))
+                  (setq valid nil))))))
+        (cond
+         ((not valid) nil)
+         (incomplete 'incomplete)
+         (t (1+ need)))))))
+
+(defun brush-mode--sniff-scan (string terminal)
+  "Scan raw STRING bytes and return (NUL BAD SAMPLE).
+Skip ANSI escape sequences.  When TERMINAL is nil, ignore a trailing
+incomplete UTF-8 sequence."
+  (let ((index 0)
+        (end (length string))
+        (bad 0)
+        (sample 0)
+        (nul (not (null (string-search (unibyte-string 0) string)))))
+    (while (< index end)
+      (let ((byte (aref string index)))
+        (cond
+         ((= byte 0)
+          (setq nul t
+                bad (1+ bad)
+                sample (1+ sample)
+                index (1+ index)))
+         ((= byte ?\e)
+          (setq index (brush-mode--skip-escape-sequence string (1+ index))))
+         ((or (= byte ?\t) (= byte ?\n) (= byte ?\r)
+              (= byte ?\f) (= byte ?\b))
+          (setq sample (1+ sample)
+                index (1+ index)))
+         ((or (< byte #x20) (= byte #x7f))
+          (setq bad (1+ bad)
+                sample (1+ sample)
+                index (1+ index)))
+         ((< byte #x80)
+          (setq sample (1+ sample)
+                index (1+ index)))
+         (t
+          (let ((length (brush-mode--utf8-sequence-length string index)))
+            (cond
+             ((eq length 'incomplete)
+              (if terminal
+                  (let ((remaining (- end index)))
+                    (setq bad (+ bad remaining)
+                          sample (+ sample remaining)
+                          index end))
+                (setq index end)))
+             ((null length)
+              (setq bad (1+ bad)
+                    sample (1+ sample)
+                    index (1+ index)))
+             (t
+              (setq sample (+ sample length)
+                    index (+ index length)))))))))
+    (list nul bad sample)))
+
+(defun brush-mode--sniff-classify (window terminal)
+  "Classify raw bytes WINDOW and return (KIND LABEL).
+TERMINAL non-nil means the stream has ended."
+  (let ((label (brush-mode--binary-signature window)))
+    (if label
+        (list 'binary label)
+      (pcase-let ((`(,nul ,bad ,sample)
+                   (brush-mode--sniff-scan window terminal)))
+        (cond
+         (nul (list 'binary nil))
+         ((= sample 0) (list 'unknown nil))
+         ((and (not terminal)
+               (< sample brush-mode--binary-sniff-min-bytes))
+          (list 'unknown nil))
+         ((> (/ (float bad) sample) brush-binary-control-ratio)
+          (list 'binary nil))
+         (t (list 'text nil)))))))
+
 ;;; Rows
 
 (defvar-local brush-mode--session nil
@@ -277,6 +500,26 @@ parent face."
       (setf (brush-mode-output-state-stdout-pending state) value)
     (setf (brush-mode-output-state-stderr-pending state) value)))
 
+(defun brush-mode--output-state-sniff (state stream)
+  "Return STATE's sniff state for STREAM."
+  (if (eq stream 'stdout)
+      (brush-mode-output-state-stdout-sniff state)
+    (brush-mode-output-state-stderr-sniff state)))
+
+(defun brush-mode--output-state-binary-p (state stream)
+  "Return non-nil when STATE classified STREAM as binary."
+  (eq (brush-mode-sniff-kind
+       (brush-mode--output-state-sniff state stream))
+      'binary))
+
+(defun brush-mode--binary-summary-text (sniff)
+  "Return the display text for binary stream SNIFF."
+  (format "[binary output: %d bytes%s]"
+          (brush-mode-sniff-bytes sniff)
+          (if-let* ((label (brush-mode-sniff-label sniff)))
+              (format ", %s" label)
+            "")))
+
 (defun brush-mode--output-state-count (state stream)
   "Return STATE's completed line count for STREAM."
   (if (eq stream 'stdout)
@@ -293,58 +536,129 @@ parent face."
 
 (defun brush-mode--push-output-line (state stream line)
   "Push into STATE the rendered text of STREAM's LINE when within the limit."
-  (let ((count (brush-mode--bump-output-state-count state stream))
-        (limit brush-output-line-limit))
-    (when (or (null limit) (<= count limit))
-      (push (cons stream (brush--clean-line line))
-            (brush-mode-output-state-lines-reversed state)))))
+  (unless (brush-mode--output-state-binary-p state stream)
+    (let ((count (brush-mode--bump-output-state-count state stream))
+          (limit brush-output-line-limit))
+      (when (or (null limit) (<= count limit))
+        (push (cons stream (brush--clean-line line))
+              (brush-mode-output-state-lines-reversed state))))))
+
+(defun brush-mode--mark-stream-binary (state stream)
+  "In STATE, hide STREAM's stored lines after binary detection."
+  (setf (brush-mode-output-state-lines-reversed state)
+        (cl-remove-if (lambda (line) (eq (car line) stream))
+                      (brush-mode-output-state-lines-reversed state)))
+  (brush-mode--set-output-state-pending state stream nil)
+  (setf (brush-mode-output-state-pending-order state)
+        (delq stream (brush-mode-output-state-pending-order state)))
+  (if (eq stream 'stdout)
+      (setf (brush-mode-output-state-stdout-count state) 0)
+    (setf (brush-mode-output-state-stderr-count state) 0))
+  (setf (brush-mode-output-state-dirty state) t))
+
+(defun brush-mode--output-state-observe (state stream chunk)
+  "Update STATE's sniff state for STREAM with raw CHUNK."
+  (let ((sniff (brush-mode--output-state-sniff state stream)))
+    (setf (brush-mode-sniff-bytes sniff)
+          (+ (brush-mode-sniff-bytes sniff) (length chunk)))
+    (unless (eq (brush-mode-sniff-kind sniff) 'binary)
+      (cond
+       ((string-search (unibyte-string 0) chunk)
+        (setf (brush-mode-sniff-kind sniff) 'binary
+              (brush-mode-sniff-label sniff) nil)
+        (brush-mode--mark-stream-binary state stream))
+       (t
+        (let* ((old (brush-mode-sniff-window sniff))
+               (limit brush-binary-sniff-bytes)
+               (window (if (>= (length old) limit)
+                           old
+                         (let ((combined (concat old chunk)))
+                           (if (> (length combined) limit)
+                               (substring combined 0 limit)
+                             combined)))))
+          (setf (brush-mode-sniff-window sniff) window)
+          (if-let* ((label (brush-mode--binary-signature window)))
+              (progn
+                (setf (brush-mode-sniff-kind sniff) 'binary
+                      (brush-mode-sniff-label sniff) label)
+                (brush-mode--mark-stream-binary state stream))
+            (let ((length (length window))
+                  (scanned (brush-mode-sniff-scanned sniff)))
+              (when (and (>= length brush-mode--binary-sniff-min-bytes)
+                         (or (< scanned brush-mode--binary-sniff-min-bytes)
+                             (>= (- length scanned)
+                                 brush-mode--binary-sniff-step)
+                             (and (>= length limit) (< scanned limit))))
+                (pcase-let ((`(,kind ,label)
+                             (brush-mode--sniff-classify window nil)))
+                  (setf (brush-mode-sniff-kind sniff) kind
+                        (brush-mode-sniff-label sniff) label
+                        (brush-mode-sniff-scanned sniff) length)
+                  (when (eq kind 'binary)
+                    (brush-mode--mark-stream-binary state stream))))))))))))
+
+(defun brush-mode--output-state-finish-sniff (state)
+  "Finish STATE's binary detection at stream end."
+  (dolist (stream '(stdout stderr))
+    (let ((sniff (brush-mode--output-state-sniff state stream)))
+      (unless (eq (brush-mode-sniff-kind sniff) 'binary)
+        (pcase-let ((`(,kind ,label)
+                     (brush-mode--sniff-classify
+                      (brush-mode-sniff-window sniff) t)))
+          (setf (brush-mode-sniff-kind sniff) kind
+                (brush-mode-sniff-label sniff) label)
+          (when (eq kind 'binary)
+            (brush-mode--mark-stream-binary state stream)))))))
 
 (defun brush-mode--output-state-feed (state stream chunk)
   "Update STATE with raw output from STREAM: feed CHUNK into lines."
   (unless (string-empty-p chunk)
-    (let* ((old (brush-mode--output-state-pending state stream))
-           (order (brush-mode-output-state-pending-order state))
-           (chunks (cons chunk old)))
-      (if (null (string-search "\n" chunk))
-          (progn
-            (brush-mode--set-output-state-pending state stream chunks)
-            (unless (memq stream order)
-              (setf (brush-mode-output-state-pending-order state)
-                    (append order (list stream)))))
-        (let* ((combined (if (null old)
-                             chunk
-                           (apply #'concat (reverse chunks))))
-               (start 0)
-               (newline (string-search "\n" combined)))
-          (while newline
-            (brush-mode--push-output-line
-             state stream (substring combined start newline))
-            (setq start (1+ newline)
-                  newline (string-search "\n" combined start)))
-          (let ((pending (if (< start (length combined))
-                             (substring combined start)
-                           "")))
-            (if (string-empty-p pending)
-                (progn
-                  (brush-mode--set-output-state-pending state stream nil)
-                  (setf (brush-mode-output-state-pending-order state)
-                        (delq stream
-                              (brush-mode-output-state-pending-order state))))
-              (brush-mode--set-output-state-pending
-               state stream (list pending))
-              (unless (memq stream
-                            (brush-mode-output-state-pending-order state))
+    (brush-mode--output-state-observe state stream chunk)
+    (unless (brush-mode--output-state-binary-p state stream)
+      (let* ((old (brush-mode--output-state-pending state stream))
+             (order (brush-mode-output-state-pending-order state))
+             (chunks (cons chunk old)))
+        (if (null (string-search "\n" chunk))
+            (progn
+              (brush-mode--set-output-state-pending state stream chunks)
+              (unless (memq stream order)
                 (setf (brush-mode-output-state-pending-order state)
-                      (append (brush-mode-output-state-pending-order state)
-                              (list stream)))))))))))
+                      (append order (list stream)))))
+          (let* ((combined (if (null old)
+                               chunk
+                             (apply #'concat (reverse chunks))))
+                 (start 0)
+                 (newline (string-search "\n" combined)))
+            (while newline
+              (brush-mode--push-output-line
+               state stream (substring combined start newline))
+              (setq start (1+ newline)
+                    newline (string-search "\n" combined start)))
+            (let ((pending (if (< start (length combined))
+                               (substring combined start)
+                             "")))
+              (if (string-empty-p pending)
+                  (progn
+                    (brush-mode--set-output-state-pending state stream nil)
+                    (setf (brush-mode-output-state-pending-order state)
+                          (delq stream
+                                (brush-mode-output-state-pending-order state))))
+                (brush-mode--set-output-state-pending
+                 state stream (list pending))
+                (unless (memq stream
+                              (brush-mode-output-state-pending-order state))
+                  (setf (brush-mode-output-state-pending-order state)
+                        (append (brush-mode-output-state-pending-order state)
+                                (list stream))))))))))))
 
 (defun brush-mode--output-state-flush (state)
   "Flush STATE's pending partial lines in start order."
   (dolist (stream (brush-mode-output-state-pending-order state))
-    (let ((pending (brush-mode--output-state-pending state stream)))
-      (when pending
-        (brush-mode--push-output-line
-         state stream (apply #'concat (reverse pending))))))
+    (unless (brush-mode--output-state-binary-p state stream)
+      (let ((pending (brush-mode--output-state-pending state stream)))
+        (when pending
+          (brush-mode--push-output-line
+           state stream (apply #'concat (reverse pending)))))))
   (setf (brush-mode-output-state-stdout-pending state) nil
         (brush-mode-output-state-stderr-pending state) nil
         (brush-mode-output-state-pending-order state) nil))
@@ -366,6 +680,7 @@ parent face."
     (when (and (not (brush-mode-output-state-terminal state))
                (not (memq (brush-execution-state execution)
                           '(queued running))))
+      (brush-mode--output-state-finish-sniff state)
       (brush-mode--output-state-flush state)
       (setf (brush-mode-output-state-terminal state) t
             (brush-mode-output-state-dirty state) t))
@@ -391,14 +706,22 @@ parent face."
                 rows))
         (setcdr cell (1+ index))))
     (dolist (stream '(stdout stderr))
-      (let ((count (brush-mode--output-state-count state stream)))
-        (when (and limit (> count limit))
+      (let ((sniff (brush-mode--output-state-sniff state stream))
+            (count (brush-mode--output-state-count state stream)))
+        (cond
+         ((eq (brush-mode-sniff-kind sniff) 'binary)
+          (push (brush-output-row-create
+                 :key (list 'output id stream 'binary)
+                 :stream (symbol-name stream)
+                 :text (brush-mode--binary-summary-text sniff))
+                rows))
+         ((and limit (> count limit))
           (push (brush-output-row-create
                  :key (list 'output id stream 'more)
                  :stream (symbol-name stream)
                  :text (format "... %d more lines (press d for full output)"
                                (- count limit)))
-                rows))))
+                rows)))))
     (nreverse rows)))
 
 (cl-defmethod list-row-cells ((row brush-execution-row) _columns)
@@ -431,16 +754,26 @@ parent face."
   (brush-mode--recall-command
    (brush-execution-command (brush-execution-row-execution row))))
 
+(defun brush-mode--detail-output (state stream raw)
+  "Using STATE, return STREAM's detail text from RAW output."
+  (let ((sniff (and state (brush-mode--output-state-sniff state stream))))
+    (if (and sniff (eq (brush-mode-sniff-kind sniff) 'binary))
+        (brush-mode--binary-summary-text sniff)
+      (brush--clean-output raw))))
+
 (cl-defmethod list-row-details ((row brush-execution-row))
   "Return the detail map of EXECUTION ROW."
   (let* ((execution (brush-execution-row-execution row))
+         (state (brush-mode--update-output-state execution))
          (entries
           (list (cons "Time" (brush--execution-time execution))
                 (cons "Command" (brush-execution-command execution))
                 (cons "Status"
                       (brush-mode--execution-status-text execution))))
-         (stdout (brush--clean-output (brush-execution-stdout execution)))
-         (stderr (brush--clean-output (brush-execution-stderr execution))))
+         (stdout (brush-mode--detail-output state 'stdout
+                                           (brush-execution-stdout execution)))
+         (stderr (brush-mode--detail-output state 'stderr
+                                           (brush-execution-stderr execution))))
     (when (not (string-empty-p stdout))
       (setq entries (append entries (list (cons "Stdout" stdout)))))
     (when (not (string-empty-p stderr))
@@ -489,7 +822,9 @@ parent face."
 
 (defun brush-mode--rows ()
   "Return the top-level table rows of the current session."
-  (let ((settings (list brush-output-line-limit tab-width)))
+  (let ((settings (list brush-output-line-limit tab-width
+                        brush-binary-sniff-bytes
+                        brush-binary-control-ratio)))
     (unless (equal settings brush-mode--row-cache-settings)
       (setq-local brush-mode--row-cache-settings settings)
       (setq-local brush-mode--row-cache (make-hash-table :test #'eql))
