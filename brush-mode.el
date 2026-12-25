@@ -91,7 +91,7 @@ parent face."
 
 (cl-defstruct (brush-mode-output-state
                (:constructor brush-mode-output-state-create))
-  "Line-buffered output parsed from one execution."
+  "Line-buffered output parsed and rendered for one execution."
   tail
   stdout-pending
   stderr-pending
@@ -271,6 +271,11 @@ parent face."
       (setf (brush-mode-output-state-stdout-pending state) value)
     (setf (brush-mode-output-state-stderr-pending state) value)))
 
+(defun brush-mode--push-output-line (state stream line)
+  "Push into STATE the rendered text of STREAM's LINE."
+  (push (cons stream (brush--clean-line line))
+        (brush-mode-output-state-lines-reversed state)))
+
 (defun brush-mode--output-state-feed (state stream chunk)
   "Update STATE with raw output from STREAM: feed CHUNK into lines."
   (unless (string-empty-p chunk)
@@ -289,8 +294,8 @@ parent face."
                (start 0)
                (newline (string-search "\n" combined)))
           (while newline
-            (push (cons stream (substring combined start newline))
-                  (brush-mode-output-state-lines-reversed state))
+            (brush-mode--push-output-line
+             state stream (substring combined start newline))
             (setq start (1+ newline)
                   newline (string-search "\n" combined start)))
           (let ((pending (if (< start (length combined))
@@ -315,8 +320,8 @@ parent face."
   (dolist (stream (brush-mode-output-state-pending-order state))
     (let ((pending (brush-mode--output-state-pending state stream)))
       (when pending
-        (push (cons stream (apply #'concat (reverse pending)))
-              (brush-mode-output-state-lines-reversed state)))))
+        (brush-mode--push-output-line
+         state stream (apply #'concat (reverse pending))))))
   (setf (brush-mode-output-state-stdout-pending state) nil
         (brush-mode-output-state-stderr-pending state) nil
         (brush-mode-output-state-pending-order state) nil))
@@ -363,7 +368,7 @@ parent face."
           (push (brush-output-row-create
                  :key (list 'output id stream index)
                  :stream (symbol-name stream)
-                 :text (brush--clean-line (cdr line)))
+                 :text (cdr line))
                 rows))
         (setcdr cell (1+ index))))
     (dolist (stream '(stdout stderr))
