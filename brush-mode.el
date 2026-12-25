@@ -97,6 +97,8 @@ parent face."
   stderr-pending
   pending-order
   lines-reversed
+  (stdout-count 0)
+  (stderr-count 0)
   terminal
   dirty)
 
@@ -275,10 +277,27 @@ parent face."
       (setf (brush-mode-output-state-stdout-pending state) value)
     (setf (brush-mode-output-state-stderr-pending state) value)))
 
+(defun brush-mode--output-state-count (state stream)
+  "Return STATE's completed line count for STREAM."
+  (if (eq stream 'stdout)
+      (brush-mode-output-state-stdout-count state)
+    (brush-mode-output-state-stderr-count state)))
+
+(defun brush-mode--bump-output-state-count (state stream)
+  "Increment and return STATE's completed line count for STREAM."
+  (if (eq stream 'stdout)
+      (setf (brush-mode-output-state-stdout-count state)
+            (1+ (brush-mode-output-state-stdout-count state)))
+    (setf (brush-mode-output-state-stderr-count state)
+          (1+ (brush-mode-output-state-stderr-count state)))))
+
 (defun brush-mode--push-output-line (state stream line)
-  "Push into STATE the rendered text of STREAM's LINE."
-  (push (cons stream (brush--clean-line line))
-        (brush-mode-output-state-lines-reversed state)))
+  "Push into STATE the rendered text of STREAM's LINE when within the limit."
+  (let ((count (brush-mode--bump-output-state-count state stream))
+        (limit brush-output-line-limit))
+    (when (or (null limit) (<= count limit))
+      (push (cons stream (brush--clean-line line))
+            (brush-mode-output-state-lines-reversed state)))))
 
 (defun brush-mode--output-state-feed (state stream chunk)
   "Update STATE with raw output from STREAM: feed CHUNK into lines."
@@ -358,12 +377,8 @@ parent face."
          (id (brush-execution-id execution))
          (lines (reverse (brush-mode-output-state-lines-reversed state)))
          (limit brush-output-line-limit)
-         (totals (list (cons 'stdout 0) (cons 'stderr 0)))
          (seen (list (cons 'stdout 0) (cons 'stderr 0)))
          (rows nil))
-    (dolist (line lines)
-      (let ((cell (assq (car line) totals)))
-        (setcdr cell (1+ (cdr cell)))))
     (dolist (line lines)
       (let* ((stream (car line))
              (cell (assq stream seen))
@@ -376,7 +391,7 @@ parent face."
                 rows))
         (setcdr cell (1+ index))))
     (dolist (stream '(stdout stderr))
-      (let ((count (cdr (assq stream totals))))
+      (let ((count (brush-mode--output-state-count state stream)))
         (when (and limit (> count limit))
           (push (brush-output-row-create
                  :key (list 'output id stream 'more)

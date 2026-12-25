@@ -237,9 +237,13 @@
       (brush-mode-test--submit "seq 1 5")
       (brush-mode-test--wait-idle)
       (let* ((row (car list-mode-rows))
+             (execution (brush-execution-row-execution row))
+             (state (gethash (brush-execution-id execution)
+                             brush-mode--output-states))
              (children (list-row-child-rows row))
              (details (list-row-details row)))
         (should (= (length children) 3))
+        (should (= (length (brush-mode-output-state-lines-reversed state)) 2))
         (should (equal (mapcar #'brush-output-row-text (butlast children))
                        '("1" "2")))
         (should (string-match-p "3 more lines"
