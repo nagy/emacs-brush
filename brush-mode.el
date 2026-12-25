@@ -153,16 +153,20 @@ parent face."
 (defun brush--render-line (line)
   "Render LINE as terminal text with tabs, carriage returns and controls."
   (let ((cells (vector))
+        (used 0)
         (column 0))
     (cl-labels ((ensure (width)
                  (when (> width (length cells))
-                   (let ((grown (make-vector width ?\s)))
+                   (let ((grown (make-vector
+                                 (max width (* 2 (length cells)) 16)
+                                 ?\s)))
                      (dotimes (index (length cells))
                        (aset grown index (aref cells index)))
                      (setq cells grown))))
                 (put (index char)
                   (ensure (1+ index))
-                  (aset cells index char)))
+                  (aset cells index char)
+                  (setq used (max used (1+ index)))))
       (dolist (char (string-to-list line))
         (cond
          ((= char ?\t)
@@ -177,7 +181,7 @@ parent face."
          (t
           (put column char)
           (setq column (1+ column))))))
-    (concat cells)))
+    (concat (substring cells 0 used))))
 
 (defun brush--split-output (string)
   "Split shell output STRING into cleaned lines."
