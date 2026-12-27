@@ -125,6 +125,7 @@ parent face."
   (stderr-count 0)
   (stdout-sniff (brush-mode-sniff-create))
   (stderr-sniff (brush-mode-sniff-create))
+  execution-state
   terminal
   dirty)
 
@@ -668,11 +669,15 @@ TERMINAL non-nil means the stream has ended."
   (let* ((state (brush-mode--output-state execution))
          (head (brush-execution-output-reversed execution))
          (cursor head)
+         (current (brush-execution-state execution))
          (events nil))
     (while (not (eq cursor (brush-mode-output-state-tail state)))
       (push (car cursor) events)
       (setq cursor (cdr cursor)))
     (setf (brush-mode-output-state-tail state) head)
+    (unless (eq current (brush-mode-output-state-execution-state state))
+      (setf (brush-mode-output-state-execution-state state) current
+            (brush-mode-output-state-dirty state) t))
     (when events
       (setf (brush-mode-output-state-dirty state) t)
       (dolist (event events)
@@ -722,13 +727,23 @@ TERMINAL non-nil means the stream has ended."
                  :text (format "... %d more lines (press d for full output)"
                                (- count limit)))
                 rows)))))
+    (when (and (null rows)
+               (eq (brush-execution-state execution) 'running))
+      (push (brush-output-row-create
+             :key (list 'output id 'running)
+             :stream "running"
+             :text "")
+            rows))
     (nreverse rows)))
 
 (cl-defmethod list-row-cells ((row brush-execution-row) _columns)
   "Return the table cells of EXECUTION ROW."
-  (let ((execution (brush-execution-row-execution row)))
+  (let* ((execution (brush-execution-row-execution row))
+         (state (brush-execution-state execution)))
     (vector (brush--execution-time execution)
-            (brush-mode--execution-status-text execution)
+            (if (memq state '(queued running))
+                ""
+              (brush-mode--execution-status-text execution))
             (brush-mode--command-display
              (brush-execution-command execution)))))
 
@@ -801,12 +816,16 @@ TERMINAL non-nil means the stream has ended."
     (when (brush-mode-output-state-dirty state)
       (setf (brush-mode-output-state-dirty state) nil)
       (let ((children (brush-mode--output-rows execution)))
-        (when children
-          (setf (list-row-child-rows row) children
-                (list-row-expandable row) t)
-          (unless (gethash id brush-mode--auto-expanded)
-            (puthash id t brush-mode--auto-expanded)
-            (setf (list-row-expanded row) t))))))
+        (if children
+            (progn
+              (setf (list-row-child-rows row) children
+                    (list-row-expandable row) t)
+              (unless (gethash id brush-mode--auto-expanded)
+                (puthash id t brush-mode--auto-expanded)
+                (setf (list-row-expanded row) t)))
+          (setf (list-row-child-rows row) nil
+                (list-row-expandable row) nil
+                (list-row-expanded row) nil)))))
   row)
 
 (defun brush-mode--execution-row (execution)

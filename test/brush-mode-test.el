@@ -204,6 +204,65 @@
         (should (equal (brush-execution-stderr execution)
                        "second\n"))))))
 
+(ert-deftest brush-mode-shows-running-row-until-output ()
+  "A running command shows a shadowed running row in the stream column."
+  (let ((brush-mode--paint-delay 0.01))
+    (brush-mode-test--with-buffer
+      (brush-mode-test--submit "sleep 0.3; echo done")
+      (should (brush-mode-test--wait
+               (lambda ()
+                 (let ((children (and list-mode-rows
+                                      (list-row-child-rows
+                                       (car list-mode-rows)))))
+                   (and children
+                        (equal (mapcar #'brush-output-row-stream children)
+                               '("running")))))))
+      (let* ((row (car list-mode-rows))
+             (execution (brush-execution-row-execution row))
+             (child (car (list-row-child-rows row))))
+        (should (equal (brush-mode-test--cells row)
+                       (list (format-time-string
+                              "%H:%M:%S"
+                              (brush-execution-started execution))
+                             "" "sleep 0.3; echo done")))
+        (should (equal (brush-mode-test--cells child)
+                       '("running" "" "")))
+        (should (equal (list-row-cell-faces child)
+                       '(("Time" . shadow))))
+        (should (list-row-expanded row)))
+      (should (brush-mode-test--wait
+               (lambda ()
+                 (let ((children (and list-mode-rows
+                                      (list-row-child-rows
+                                       (car list-mode-rows)))))
+                   (and children
+                        (equal (mapcar #'brush-output-row-stream children)
+                               '("stdout")))))))
+      (brush-mode-test--wait-idle)
+      (should (equal (mapcar #'brush-output-row-text
+                             (list-row-child-rows (car list-mode-rows)))
+                     '("done"))))))
+
+(ert-deftest brush-mode-removes-running-row-without-output ()
+  "The running row disappears when a command ends with no output."
+  (let ((brush-mode--paint-delay 0.01))
+    (brush-mode-test--with-buffer
+      (brush-mode-test--submit "sleep 0.3")
+      (should (brush-mode-test--wait
+               (lambda ()
+                 (let ((children (and list-mode-rows
+                                      (list-row-child-rows
+                                       (car list-mode-rows)))))
+                   (and children
+                        (equal (mapcar #'brush-output-row-stream children)
+                               '("running")))))))
+      (brush-mode-test--wait-idle)
+      (let ((row (car list-mode-rows)))
+        (should-not (list-row-child-rows row))
+        (should-not (list-row-expandable row))
+        (should-not (list-row-expanded row))
+        (should (= (length (list-mode-visible-rows)) 1))))))
+
 (ert-deftest brush-mode-buffers-partial-output-lines ()
   "Partial output stays hidden until a newline or completion."
   (brush-mode-test--with-buffer
@@ -218,7 +277,9 @@
                                    (brush-execution-output execution))))))
         (brush-mode--cancel-paint-timer)
         (brush-mode--refresh)
-        (should-not (list-row-child-rows (car list-mode-rows)))
+        (should (equal (mapcar #'brush-output-row-stream
+                               (list-row-child-rows (car list-mode-rows)))
+                       '("running")))
         (should (brush-mode-test--wait
                  (lambda ()
                    (let ((children
