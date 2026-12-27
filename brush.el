@@ -399,6 +399,27 @@ no recorded directory change to undo."
     (push (cons (car event) (cadr event))
           (brush-execution-output-reversed execution))))
 
+(defun brush--append-final-output (execution)
+  "Append missing final output to EXECUTION's streamed output events.
+The completion notification can race with the last output poll, leaving
+the tail of STDOUT or STDERR only in the final result."
+  (let ((recorded (make-hash-table :test #'eq)))
+    (dolist (event (brush-execution-output execution))
+      (let ((stream (car event)))
+        (puthash stream
+                 (concat (gethash stream recorded "") (cdr event))
+                 recorded)))
+    (dolist (entry (list (cons 'stdout (brush-execution-stdout execution))
+                         (cons 'stderr (brush-execution-stderr execution))))
+      (let* ((stream (car entry))
+             (final (cdr entry))
+             (seen (gethash stream recorded "")))
+        (when (and (stringp final)
+                   (string-prefix-p seen final)
+                   (< (length seen) (length final)))
+          (push (cons stream (substring final (length seen)))
+                (brush-execution-output-reversed execution)))))))
+
 (defun brush--cancel-pending (session)
   "Cancel SESSION's active and queued jobs and call their callbacks."
   (let ((jobs nil))
@@ -481,6 +502,7 @@ no recorded directory change to undo."
                     (brush-execution-status execution) status
                     (brush-execution-state execution) 'done
                     (brush-execution-finished execution) (float-time))
+              (brush--append-final-output execution)
               (setf (brush-session-current session) nil)
               (if exited
                   (let ((queued (brush-session-queue session)))
