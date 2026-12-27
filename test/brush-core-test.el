@@ -42,6 +42,14 @@
       (sleep-for 0.02))
     (funcall predicate)))
 
+(defun brush-core-test--read-pid (file)
+  "Return the positive PID stored in FILE, or nil if it is not written yet."
+  (when (file-exists-p file)
+    (let ((pid (with-temp-buffer
+                 (insert-file-contents file)
+                 (string-to-number (string-trim (buffer-string))))))
+      (and (> pid 0) pid))))
+
 (ert-deftest brush-core-test-session ()
   "Start a raw session, run a command and close it."
   (let ((session (brush-core-session-start)))
@@ -231,12 +239,9 @@
     (unwind-protect
         (progn
           (brush-core-session-run-async session command)
-          (should (brush-core-test--wait
-                   (lambda () (file-exists-p pid-file))))
-          (let ((pid (with-temp-buffer
-                       (insert-file-contents pid-file)
-                       (string-to-number (string-trim (buffer-string))))))
-            (should (> pid 0))
+          (let ((pid (brush-core-test--wait
+                      (lambda () (brush-core-test--read-pid pid-file)))))
+            (should pid)
             (should (file-directory-p (format "/proc/%d" pid)))
             (should (brush-core-session-cancel session))
             (should (eq (brush-core-test--poll session) 'cancelled))
@@ -253,12 +258,9 @@
     (unwind-protect
         (progn
           (brush-core-session-run-async session command)
-          (should (brush-core-test--wait
-                   (lambda () (file-exists-p pid-file))))
-          (let ((pid (with-temp-buffer
-                       (insert-file-contents pid-file)
-                       (string-to-number (string-trim (buffer-string))))))
-            (should (> pid 0))
+          (let ((pid (brush-core-test--wait
+                      (lambda () (brush-core-test--read-pid pid-file)))))
+            (should pid)
             (should (file-directory-p (format "/proc/%d" pid)))
             (brush-core-session-close session)
             (should (brush-core-test--wait
