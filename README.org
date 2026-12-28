@@ -87,10 +87,33 @@ Point on the prompt edits normally; point in the table uses the ~list-mode~ keys
 Execution rows expand automatically into child rows for stdout and stderr as output arrives.
 Each child row prints one output line as plain flush-left text, without table columns or stream tags.
 The ~stderr~ lines use the ~brush-stderr~ face, and a running command with no output shows a shadowed ~running~ line.
+
+Output formatting uses the ordered ~brush-output-formats~ defcustom list of ~brush-output-format~ structs.
+Each format has ~name~, ~init~, ~probe~ and ~fontify~ slots.
+Detectors see only stdout; while a command runs a rejected format is never probed again for that command.
+At command end the first matching format in list order styles all stdout lines once.
+The built-in formats detect unified diff, JSON, HTTP headers, git status, git log oneline, compiler diagnostics, grep matches, test runner results and file listings.
+JSON uses ~json-ts-mode~ through treesit when the grammar is available, with a small token fallback.
+File listings wait for the command end, check that each path exists under the command's directory and use Dired and Tired faces for directories, symlinks and special files.
 Output streams on separate stdout and stderr pipes, so chunks arrive in order within each stream and cross-stream order follows arrival order best-effort.
 Output lines are buffered until newline and pending partial lines flush when the command finishes.
 Output cleanup strips ANSI escapes and control characters, processes carriage returns as overwrites and expands tabs.
 ~brush-output-line-limit~, default 1000, caps the child rows per stream and adds a summary child row; the detail buffer keeps the full output.
+
+Add a format by pushing a ~brush-output-format~ struct onto ~brush-output-formats~.
+~probe~ receives the detector state, new stdout lines and a ~brush-output-context~, and returns ~pending~, ~match~ or ~reject~; ~fontify~ receives the state, lines and context, and returns styled strings.
+
+#+begin_src elisp
+(add-to-list 'brush-output-formats
+             (brush-output-format-create
+              :name 'my-format
+              :init (lambda () nil)
+              :probe (lambda (_state _lines context)
+                       (if (brush-output-context-terminal context)
+                           'match
+                         'pending))
+              :fontify (lambda (_state lines _context) lines)))
+#+end_src
 
 The ~exit~ command records its row, cancels queued commands, keeps the table and turns the prompt read-only as ended.
 ~save-buffer~ clears the modified flag without asking for a file to save.

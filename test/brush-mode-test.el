@@ -51,6 +51,20 @@
   "Return the table cells of ROW as a list."
   (append (list-row-cells row list-mode-columns) nil))
 
+(defun brush-mode-test--face-at (regexp)
+  "Return the face at the start of the first REGEXP match."
+  (goto-char (point-min))
+  (unless (re-search-forward regexp nil t)
+    (error "No match for %s" regexp))
+  (get-text-property (match-beginning 0) 'face))
+
+(defun brush-mode-test--face-at-group (regexp group)
+  "Search REGEXP and return face at capture GROUP."
+  (goto-char (point-min))
+  (unless (re-search-forward regexp nil t)
+    (error "No match for %s" regexp))
+  (get-text-property (match-beginning group) 'face))
+
 (ert-deftest brush-mode-starts-with-a-prompt ()
   "A fresh brush buffer has the brush columns and a trailing prompt."
   (brush-mode-test--with-buffer
@@ -1051,6 +1065,323 @@
         (dolist (buffer buffers)
           (when (buffer-live-p buffer)
             (kill-buffer buffer)))))))
+
+(ert-deftest brush-mode-output-format-registry-has-builtins ()
+  "The default registry lists the built-in output formats in priority order."
+  (should (custom-variable-p 'brush-output-formats))
+  (should (equal (mapcar #'brush-output-format-name brush-output-formats)
+                 '(diff json http-headers git-status git-log-oneline
+                   compiler-diagnostics grep test-runner file-listing)))
+  (dolist (face '(diff-header diff-added compilation-info dired-directory))
+    (should (facep face))))
+
+(ert-deftest brush-mode-grep-format-styles-existing-paths ()
+  "Grep format styles file:line matches and verifies the path exists."
+  (let ((directory (make-temp-file "brush-mode-grep-" t)))
+    (unwind-protect
+        (let ((default-directory (file-name-as-directory directory)))
+          (with-temp-file (expand-file-name "note.txt" directory)
+            (insert "one\ntwo\n"))
+          (brush-mode-test--with-buffer
+            (brush-mode-test--submit "printf 'note.txt:3:hello\\n'")
+            (brush-mode-test--wait-idle)
+            (should (equal (brush-mode-test--face-at "^note\\.txt:3:hello$")
+                           'compilation-info))
+            (goto-char (point-min))
+            (re-search-forward "^note\\.txt:3:hello$")
+            (should (eq (get-text-property (+ (match-beginning 0) 9) 'face)
+                        'compilation-line-number))
+            (brush-mode-test--submit "printf 'missing.txt:3:hello\\n'")
+            (brush-mode-test--wait-idle)
+            (should-not (brush-mode-test--face-at
+                         "^missing\\.txt:3:hello$"))))
+      (delete-directory directory t))))
+
+(ert-deftest brush-mode-file-listing-format-styles-existing-paths ()
+  "File listing format verifies paths and uses Dired faces at the end."
+  (let ((directory (make-temp-file "brush-mode-listing-" t)))
+    (unwind-protect
+        (let ((default-directory (file-name-as-directory directory)))
+          (with-temp-file (expand-file-name "note.txt" directory)
+            (insert "one\n"))
+          (make-directory (expand-file-name "subdir/nested" directory) t)
+          (make-symbolic-link "note.txt"
+                              (expand-file-name "link" directory))
+          (brush-mode-test--with-buffer
+            (brush-mode-test--submit "ls")
+            (brush-mode-test--wait-idle)
+            (should (equal (brush-mode-test--face-at "^subdir$")
+                           'dired-directory))
+            (should (equal (brush-mode-test--face-at "^link$")
+                           'dired-symlink))
+            (should-not (brush-mode-test--face-at "^note\\.txt$"))
+            (brush-mode-test--submit "ls subdir")
+            (brush-mode-test--wait-idle)
+            (should (equal (brush-mode-test--face-at "^nested$")
+                           'dired-directory))
+            (brush-mode-test--submit
+             "printf 'subdir/\\nmissing.txt\\n'")
+            (brush-mode-test--wait-idle)
+            (should-not (brush-mode-test--face-at "^subdir/$"))
+            (should-not (brush-mode-test--face-at "^missing\\.txt$"))))
+      (delete-directory directory t))))
+
+(ert-deftest brush-mode-format-path-checks-use-command-cwd ()
+  "Path checks use the command's starting directory and final fallback."
+  (let ((directory (make-temp-file "brush-mode-cwd-" t)))
+    (unwind-protect
+        (let ((default-directory (file-name-as-directory directory)))
+          (with-temp-file (expand-file-name "note.txt" directory)
+            (insert "one\n"))
+          (make-directory (expand-file-name "subdir" directory))
+          (with-temp-file (expand-file-name "subdir/other.txt" directory)
+            (insert "two\n"))
+          (brush-mode-test--with-buffer
+            (brush-mode-test--submit
+             "printf 'note.txt:1:hello\\n'; cd subdir")
+            (brush-mode-test--wait-idle)
+            (should (equal (brush-mode-test--face-at "^note\\.txt:1:hello$")
+                           'compilation-info)))
+          (brush-mode-test--with-buffer
+            (brush-mode-test--submit
+             "cd subdir && printf 'other.txt:1:hello\\n'")
+            (brush-mode-test--wait-idle)
+            (should (equal (brush-mode-test--face-at "^other\\.txt:1:hello$")
+                           'compilation-info))))
+      (delete-directory directory t))))
+
+(ert-deftest brush-mode-compiler-format-styles-diagnostics ()
+  "Compiler format styles diagnostics with compilation faces."
+  (let ((directory (make-temp-file "brush-mode-compiler-" t)))
+    (unwind-protect
+        (let ((default-directory (file-name-as-directory directory)))
+          (with-temp-file (expand-file-name "prog.c" directory) (insert ""))
+          (brush-mode-test--with-buffer
+            (brush-mode-test--submit
+             "printf 'prog.c:2:1: error: bad thing\\nmake: *** [Makefile:1] Error 1\\n'")
+            (brush-mode-test--wait-idle)
+            (should (equal (brush-mode-test--face-at "^prog\\.c:2:1: error")
+                           'compilation-info))
+            (goto-char (point-min))
+            (re-search-forward "^prog\\.c:2:1: error")
+            (should (eq (get-text-property (+ (match-beginning 0) 7) 'face)
+                        'compilation-line-number))
+            (should (equal (brush-mode-test--face-at "error: bad thing$")
+                           'compilation-error))))
+      (delete-directory directory t))))
+
+(ert-deftest brush-mode-diff-format-styles-lines ()
+  "Diff format styles headers, hunks and changed lines."
+  (brush-mode-test--with-buffer
+    (brush-mode-test--submit
+     "printf 'diff --git a/x b/x\\n--- a/x\\n+++ b/x\\n@@ -1 +1 @@\\n-old\\n+new\\n'")
+    (brush-mode-test--wait-idle)
+    (should (equal (brush-mode-test--face-at "^diff --git")
+                   'diff-header))
+    (should (equal (brush-mode-test--face-at "^@@ -1")
+                   'diff-hunk-header))
+    (goto-char (point-min))
+    (re-search-forward "^\\+new$")
+    (should (eq (get-text-property (match-beginning 0) 'face)
+                'diff-indicator-added))
+    (should (eq (get-text-property (1+ (match-beginning 0)) 'face)
+                'diff-added))
+    (goto-char (point-min))
+    (re-search-forward "^-old$")
+    (should (eq (get-text-property (match-beginning 0) 'face)
+                'diff-indicator-removed))
+    (should (eq (get-text-property (1+ (match-beginning 0)) 'face)
+                'diff-removed))))
+
+(ert-deftest brush-mode-diff-format-styles-header-like-hunk-lines ()
+  "Diff hunk lines that look like file headers style as content."
+  (brush-mode-test--with-buffer
+    (brush-mode-test--submit
+     "printf 'diff --git a/x b/x\\n--- a/x\\n+++ b/x\\n@@ -1 +1 @@\\n--- old\\n+++ new\\n'")
+    (brush-mode-test--wait-idle)
+    (goto-char (point-min))
+    (should (re-search-forward "^--- old$" nil t))
+    (should (eq (get-text-property (match-beginning 0) 'face)
+                'diff-indicator-removed))
+    (should (eq (get-text-property (1+ (match-beginning 0)) 'face)
+                'diff-removed))
+    (goto-char (point-min))
+    (should (re-search-forward "^\\+\\+\\+ new$" nil t))
+    (should (eq (get-text-property (match-beginning 0) 'face)
+                'diff-indicator-added))
+    (should (eq (get-text-property (1+ (match-beginning 0)) 'face)
+                'diff-added))))
+
+(ert-deftest brush-mode-json-format-styles-valid-json ()
+  "JSON format styles valid output and rejects invalid output."
+  (brush-mode-test--with-buffer
+    (brush-mode-test--submit
+     "printf '{\\n  \"a\": [1, true, null],\\n  \"b\": \"hi\"\\n}\\n'")
+    (brush-mode-test--wait-idle)
+    (should (equal (brush-mode-test--face-at-group
+                    "^  \\(\"a\"\\): \\[" 1)
+                   'font-lock-property-use-face))
+    (should (equal (brush-mode-test--face-at-group
+                    "^  \"a\": \\[\\(1\\)" 1)
+                   'font-lock-number-face))
+    (should (equal (brush-mode-test--face-at-group
+                    "^  \"a\": \\[1, \\(true\\)" 1)
+                   'font-lock-constant-face))
+    (should (equal (brush-mode-test--face-at-group
+                    "^  \"b\": \\(\"hi\"\\)" 1)
+                   'font-lock-string-face))
+    (should (equal (brush-mode-test--face-at-group
+                    "^  \"a\": \\(\\[\\)" 1)
+                   'font-lock-bracket-face))
+    (brush-mode-test--submit "printf '{\"bad\": }\\n'")
+    (brush-mode-test--wait-idle)
+    (should-not (brush-mode-test--face-at "^{\"bad\": }$"))))
+
+(ert-deftest brush-mode-json-fallback-keeps-closing-quote-face ()
+  "A JSON string ending in a backslash keeps its closing quote face."
+  (let* ((line "\"a\\\\\"")
+         (styled (brush-mode--format-json-fontify-line line)))
+    (should (eq (get-text-property 0 'face styled)
+                'font-lock-string-face))
+    (should (eq (get-text-property (1- (length styled)) 'face styled)
+                'font-lock-string-face))))
+
+(ert-deftest brush-mode-http-format-styles-headers ()
+  "HTTP format styles status lines and header names."
+  (brush-mode-test--with-buffer
+    (brush-mode-test--submit
+     "printf 'HTTP/1.1 200 OK\\nContent-Type: text/plain\\n\\nx: y\\n'")
+    (brush-mode-test--wait-idle)
+    (should (equal (brush-mode-test--face-at-group
+                    "^HTTP/1\\.1 \\(200\\)" 1)
+                   'success))
+    (should (equal (brush-mode-test--face-at "^Content-Type")
+                   'font-lock-keyword-face))
+    (should-not (brush-mode-test--face-at "^x: y$"))))
+
+(ert-deftest brush-mode-git-status-format-styles-codes ()
+  "Git status format styles the two-character status codes."
+  (brush-mode-test--with-buffer
+    (brush-mode-test--submit
+     "printf '## main\\n M brush.el\\n?? new.txt\\n'")
+    (brush-mode-test--wait-idle)
+    (should (equal (brush-mode-test--face-at "^## main$")
+                   'font-lock-keyword-face))
+    (should (equal (brush-mode-test--face-at "^ M brush\\.el$")
+                   'warning))
+    (should (equal (brush-mode-test--face-at "^\\?\\? new\\.txt$")
+                   'shadow))))
+
+(ert-deftest brush-mode-git-log-format-styles-hashes ()
+  "Git log oneline format styles commit hashes."
+  (brush-mode-test--with-buffer
+    (brush-mode-test--submit "printf 'abc1234 Initial commit\\n'")
+    (brush-mode-test--wait-idle)
+    (should (equal (brush-mode-test--face-at "^abc1234")
+                   'font-lock-constant-face))))
+
+(ert-deftest brush-mode-test-runner-format-styles-results ()
+  "Test runner format colors pass and fail result lines."
+  (brush-mode-test--with-buffer
+    (brush-mode-test--submit
+     "printf '%s\\n' '--- PASS: TestFoo' '--- FAIL: TestBar'")
+    (brush-mode-test--wait-idle)
+    (should (equal (brush-mode-test--face-at "^--- PASS:") 'success))
+    (should (equal (brush-mode-test--face-at "^--- FAIL:") 'error))))
+
+(ert-deftest brush-mode-test-runner-format-covers-common-variants ()
+  "Test runner status recognizes Python, TAP directives and Go subtests."
+  (should (eq (brush-mode--format-test-line-status
+               "test_x (__main__.TestX) ... FAIL")
+              'fail))
+  (should (eq (brush-mode--format-test-line-status
+               "test_x (__main__.TestX) ... ERROR")
+              'fail))
+  (should (eq (brush-mode--format-test-line-status
+               "test_x (__main__.TestX) ... skipped 'no'")
+              'skip))
+  (should (eq (brush-mode--format-test-line-status "ok 1 # SKIP")
+              'skip))
+  (should (eq (brush-mode--format-test-line-status "not ok 2 # TODO")
+              'skip))
+  (should (eq (brush-mode--format-test-line-status
+               "    --- FAIL: TestSub")
+              'fail)))
+
+(ert-deftest brush-mode-custom-output-format-styles-output ()
+  "A custom `brush-output-formats' entry styles matching output."
+  (let ((brush-output-formats
+         (list
+          (brush-output-format-create
+           :name 'custom-test
+           :init #'brush-mode--format-state-create
+           :probe (lambda (_state _lines context)
+                    (if (brush-output-context-terminal context)
+                        'match
+                      'pending))
+           :fontify (lambda (_state lines _context)
+                      (mapcar (lambda (line)
+                                (propertize line 'face 'bold))
+                              lines))))))
+    (brush-mode-test--with-buffer
+      (brush-mode-test--submit "printf 'hello\\n'")
+      (brush-mode-test--wait-idle)
+      (should (eq (brush-mode-test--face-at "^hello$") 'bold)))))
+
+(ert-deftest brush-mode-formats-with-duplicate-names-both-run ()
+  "Format state is keyed by format object, not by its name."
+  (let ((second-called nil))
+    (let ((brush-output-formats
+           (list
+            (brush-output-format-create
+             :name nil
+             :init #'brush-mode--format-state-create
+             :probe (lambda (_state _lines _context) 'reject)
+             :fontify (lambda (_state lines _context) lines))
+            (brush-output-format-create
+             :name nil
+             :init #'brush-mode--format-state-create
+             :probe (lambda (_state _lines context)
+                      (when (brush-output-context-terminal context)
+                        (setq second-called t)
+                        'match))
+             :fontify (lambda (_state lines _context)
+                        (mapcar (lambda (line)
+                                  (propertize line 'face 'bold))
+                                lines))))))
+      (brush-mode-test--with-buffer
+        (brush-mode-test--submit "printf 'hello\\n'")
+        (brush-mode-test--wait-idle)
+        (should second-called)
+        (should (eq (brush-mode-test--face-at "^hello$") 'bold))))))
+
+(ert-deftest brush-mode-rejected-output-format-not-probed-again ()
+  "A rejected output format is not probed by later output lines."
+  (let ((brush-mode--paint-delay 0.01)
+        (calls 0))
+    (let ((brush-output-formats
+           (list
+            (brush-output-format-create
+             :name 'rejecting
+             :init #'brush-mode--format-state-create
+             :probe (lambda (_state _lines _context)
+                      (setq calls (1+ calls))
+                      'reject)
+             :fontify (lambda (_state lines _context) lines)))))
+      (brush-mode-test--with-buffer
+        (brush-mode-test--submit
+         "printf 'one\\n'; sleep 0.2; printf 'two\\n'")
+        (should (brush-mode-test--wait
+                 (lambda ()
+                   (let ((children
+                          (and list-mode-rows
+                               (list-row-child-rows
+                                (car list-mode-rows)))))
+                     (and children
+                          (equal (mapcar #'brush-output-row-text children)
+                                 '("one")))))))
+        (brush-mode-test--wait-idle)
+        (should (= calls 1))))))
 
 (provide 'brush-mode-test)
 ;;; brush-mode-test.el ends here
