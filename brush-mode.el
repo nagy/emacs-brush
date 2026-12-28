@@ -90,6 +90,12 @@ Org buffer.  Org stays optional, because Emacs ignores an undefined
 parent face."
   :group 'brush)
 
+(defface brush-stderr
+  '((t :inherit error))
+  "Face of an stderr output line.
+The face inherits `error'."
+  :group 'brush)
+
 (defvar brush--session-counter 0
   "Global counter that names new brush sessions.")
 
@@ -806,8 +812,51 @@ TERMINAL non-nil means the stream has ended."
 (cl-defmethod list-row-cell-faces ((row brush-output-row))
   "Return the faces of OUTPUT ROW."
   (if (equal (brush-output-row-stream row) "stderr")
-      '(("Time" . shadow) ("Command" . error))
+      '(("Time" . shadow) ("Command" . brush-stderr))
     '(("Time" . shadow))))
+
+(defun brush-mode--output-display-text (row)
+  "Return the plain text shown for OUTPUT ROW."
+  (if (equal (brush-output-row-stream row) "running")
+      "running"
+    (brush-output-row-text row)))
+
+(defun brush-mode--output-display-face (row)
+  "Return the face of OUTPUT ROW, or nil."
+  (pcase (brush-output-row-stream row)
+    ("stderr" 'brush-stderr)
+    ("running" 'shadow)
+    (_ nil)))
+
+(defun brush-mode--print-output-entry (row entry columns)
+  "Print OUTPUT ROW for ENTRY with COLUMNS as one plain line.
+Attach the list-mode properties afterwards."
+  (let ((start (point))
+        (text (brush-mode--output-display-text row))
+        (face (brush-mode--output-display-face row)))
+    (insert (if face (propertize text 'face face) text) ?\n)
+    (add-text-properties start (point)
+                         (list 'tabulated-list-id (list-row-key row)
+                               'tabulated-list-entry columns
+                               'list-mode-row row
+                               'list-mode-depth (nth 1 entry)
+                               'list-mode-parent (nth 2 entry)
+                               'list-mode-key-path (nth 3 entry)))
+    (when-let* ((help (list-row-help-echo row)))
+      (add-text-properties start (point) (list 'help-echo help)))))
+
+(defun brush-mode--print-entry (print-entry id columns)
+  "Print PRINT-ENTRY for ID with COLUMNS, plain for brush output rows."
+  (let* ((entry (and (hash-table-p list-mode--entry-by-key)
+                     (gethash id list-mode--entry-by-key)))
+         (row (nth 0 entry)))
+    (if (brush-output-row-p row)
+        (brush-mode--print-output-entry row entry columns)
+      (funcall print-entry id columns))))
+
+;; `list-mode' prints every row through columns, and the partial renderer
+;; calls its entry printer directly, so wrap it to cover both paths.
+(advice-add 'list-mode--print-entry :around #'brush-mode--print-entry)
 
 (defun brush-mode--sync-execution-row (row execution)
   "Give ROW the child rows and initial expansion of EXECUTION."

@@ -158,6 +158,10 @@
       (should (equal (brush-mode-test--cells (car (list-row-child-rows row)))
                      '("stdout" "" "hi"))))
     (should (= (length (list-mode-visible-rows)) 2))
+    (should (save-excursion
+              (goto-char (point-min))
+              (and (re-search-forward "^hi$" nil t)
+                   (null (get-text-property (match-beginning 0) 'face)))))
     (goto-char (point-min))
     (should (eq (get-text-property (point) 'face) 'brush-date))))
 
@@ -205,8 +209,29 @@
         (should (equal (brush-execution-stderr execution)
                        "second\n"))))))
 
+(ert-deftest brush-mode-output-prints-as-plain-flush-left-text ()
+  "Output prints flush-left without stream tags; stderr uses brush-stderr."
+  (brush-mode-test--with-buffer
+    (should (eq (face-attribute 'brush-stderr :inherit) 'error))
+    (brush-mode-test--submit
+     "echo out; echo err >&2; printf 'a long output line wider than the time column\\n'")
+    (brush-mode-test--wait-idle)
+    (should-not (string-search "stdout" (buffer-string)))
+    (should-not (string-search "stderr" (buffer-string)))
+    (goto-char (point-min))
+    (should (re-search-forward "^out$" nil t))
+    (should (brush-output-row-p (list-mode-row-at-point)))
+    (should-not (get-text-property (match-beginning 0) 'face))
+    (goto-char (point-min))
+    (should (re-search-forward "^err$" nil t))
+    (should (eq (get-text-property (match-beginning 0) 'face)
+                'brush-stderr))
+    (goto-char (point-min))
+    (should (re-search-forward
+             "^a long output line wider than the time column$" nil t))))
+
 (ert-deftest brush-mode-shows-running-row-until-output ()
-  "A running command shows a shadowed running row in the stream column."
+  "A running command shows a shadowed running line while it has no output."
   (let ((brush-mode--paint-delay 0.01))
     (brush-mode-test--with-buffer
       (brush-mode-test--submit "sleep 0.3; echo done")
@@ -234,7 +259,9 @@
         (should (= (nth 1 (aref list-mode--render-format 0)) 8))
         (should (save-excursion
                   (goto-char (point-min))
-                  (re-search-forward "^ running" nil t))))
+                  (and (re-search-forward "^running$" nil t)
+                       (eq (get-text-property (match-beginning 0) 'face)
+                           'shadow)))))
       (should (brush-mode-test--wait
                (lambda ()
                  (let ((children (and list-mode-rows

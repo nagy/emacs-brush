@@ -66,6 +66,7 @@ The buffer's ~default-directory~ follows the session's working directory after e
 ~brush-mode~ derives from ~list-mode~ and shows each executed command as one expandable row of a tabulated list with ~Time~, ~?~ and ~Command~ columns, oldest first and with no sorting.
 The ~Time~ column stays at least 8 characters wide, and ~visual-line-mode~ is enabled in brush buffers.
 A zero status uses the ~success~ face and a non-zero status uses the ~error~ face.
+The ~brush-stderr~ face marks stderr output and inherits ~error~.
 
 #+begin_src elisp
 (require 'brush-mode)
@@ -84,7 +85,8 @@ Point on the prompt edits normally; point in the table uses the ~list-mode~ keys
 ~TAB~ toggles output, ~RET~ on an execution row recalls its command into the prompt without executing it, and ~d~ shows the command, full output and status in the detail buffer.
 
 Execution rows expand automatically into child rows for stdout and stderr as output arrives.
-Each child row shows the stream tag in the first column and one output line in the ~Command~ column.
+Each child row prints one output line as plain flush-left text, without table columns or stream tags.
+The ~stderr~ lines use the ~brush-stderr~ face, and a running command with no output shows a shadowed ~running~ line.
 Output streams on separate stdout and stderr pipes, so chunks arrive in order within each stream and cross-stream order follows arrival order best-effort.
 Output lines are buffered until newline and pending partial lines flush when the command finishes.
 Output cleanup strips ANSI escapes and control characters, processes carriage returns as overwrites and expands tabs.
