@@ -63,6 +63,7 @@
                8))
     (should (eq (plist-get (nthcdr 3 (aref list-mode-columns 0)) :face)
                 'brush-date))
+    (should (= list-mode-indent 1))
     (should visual-line-mode)
     (should (eq (face-attribute 'brush-date :inherit) 'org-date))
     (let ((header (car (last header-line-format))))
@@ -229,7 +230,11 @@
                        '("running" "" "")))
         (should (equal (list-row-cell-faces child)
                        '(("Time" . shadow))))
-        (should (list-row-expanded row)))
+        (should (list-row-expanded row))
+        (should (= (nth 1 (aref list-mode--render-format 0)) 8))
+        (should (save-excursion
+                  (goto-char (point-min))
+                  (re-search-forward "^ running" nil t))))
       (should (brush-mode-test--wait
                (lambda ()
                  (let ((children (and list-mode-rows

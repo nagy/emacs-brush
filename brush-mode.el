@@ -1075,6 +1075,7 @@ keymaps.
               (vector '("Time" 8 nil :face brush-date :min-width 8)
                       (list (propertize "?" 'help-echo "Status") 1 nil)
                       '("Command" 0 nil)))
+  (setq-local list-mode-indent 1)
   (setq-local list-mode-default-sort-key nil)
   (setq-local list-mode-refresh-function #'brush-mode--refresh)
   (setq-local revert-buffer-function #'brush-revert)
