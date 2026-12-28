@@ -92,20 +92,21 @@
         (should-not (get-text-property 5 'face prefix))))))
 
 (ert-deftest brush-mode-prompt-shortens-directory-with-tired ()
-  "The prompt applies `tired-shorten-path' when Tired is loaded."
+  "The prompt applies `tired-shorten-path' before abbreviating."
   (let ((seen nil)
-        (cwd "/mnt/media/library/2025/build-bot"))
+        (cwd (expand-file-name "~/agent/2025/build-bot"))
+        (short (expand-file-name "~/lib/build-bot")))
     (cl-letf (((symbol-function 'tired-shorten-path)
                (lambda (path)
                  (setq seen path)
-                 "lib/2025/build-bot")))
+                 short)))
       (brush-mode-test--with-buffer
         (let* ((brush-mode--session (make-brush-session :cwd cwd))
                (prefix (brush-mode--prompt-prefix)))
-          (should (equal seen (abbreviate-file-name cwd)))
-          (should (equal prefix "lib/2025/build-bot $ "))
+          (should (equal seen cwd))
+          (should (equal prefix "~/lib/build-bot $ "))
           (should (eq (get-text-property 0 'face prefix) 'dired-directory))
-          (should-not (get-text-property 18 'face prefix)))))))
+          (should-not (get-text-property 15 'face prefix)))))))
 
 (ert-deftest brush-mode-commands-declare-their-modes ()
   "Brush buffer commands are annotated for `brush-mode'."

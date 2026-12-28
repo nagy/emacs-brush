@@ -913,10 +913,10 @@ Attach the list-mode properties afterwards."
 
 (defun brush-mode--prompt-directory (cwd)
   "Return CWD shortened for the prompt."
-  (let ((directory (abbreviate-file-name cwd)))
-    (if (fboundp 'tired-shorten-path)
-        (tired-shorten-path directory)
-      directory)))
+  (abbreviate-file-name
+   (if (fboundp 'tired-shorten-path)
+       (tired-shorten-path cwd)
+     cwd)))
 
 (defun brush-mode--prompt-prefix ()
   "Return the read-only prompt prefix."

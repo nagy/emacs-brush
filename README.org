@@ -75,7 +75,7 @@ The ~brush-stderr~ face marks stderr output and inherits ~error~.
 
 A refresh reuses each execution's row object and ~list-mode~ replaces only the changed suffix, so completed commands keep their printed rows while later commands run.
 The table has an editable prompt at the end of the buffer from ~list-mode-prompt~, showing the shell's working directory in the ~dired-directory~ face, a space and ~$~ followed by a space.
-When Tired is loaded, the directory also passes through ~tired-shorten-path~, so ~tired-shorthand-rules~ shorten it.
+When Tired is loaded, the directory passes through ~tired-shorten-path~ first, so ~tired-shorthand-rules~ match the full path, and then through ~abbreviate-file-name~.
 Brush supplies the prompt prefix, submit action, command history entries and the ended state.
 When output arrives while point is on the prompt, the window scrolls to keep the prompt at the bottom.
 Point on the prompt edits normally; point in the table uses the ~list-mode~ keys.
