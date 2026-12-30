@@ -2046,10 +2046,10 @@ so `find-file' continues to its normal directory handler."
     (brush-mode--refresh)))
 
 (defun brush-revert (&rest _ignored)
-  "Reset the brush session and clear its history.
+  "Reset the brush session and clear its table and prompt.
 This is the `revert-buffer-function' of `brush-mode'.  It closes the
-current shell, starts a fresh session in the same working directory
-and clears the table, command history and prompt."
+current shell, starts a fresh session in the same working directory,
+clears the table and prompt, and keeps the prompt history."
   (declare (modes brush-mode))
   (interactive)
   (brush-mode--cancel-paint-timer)
@@ -2066,7 +2066,6 @@ and clears the table, command history and prompt."
     (setq-local brush-mode--output-states (make-hash-table :test #'eql))
     (setq-local brush-mode--execution-cwds (make-hash-table :test #'eql))
     (setq-local brush-mode--row-cache-settings nil)
-    (list-mode-prompt-clear-history)
     (brush-mode--refresh)
     (list-mode-prompt-set-input "")
     t))

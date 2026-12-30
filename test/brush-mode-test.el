@@ -532,11 +532,11 @@
                              (brush-execution-row-execution last-row)))
                            "0" "echo after"))))))
 
-(ert-deftest brush-mode-revert-resets-session-and-history ()
-  "Reverting replaces the session, closes the old shell and clears history."
+(ert-deftest brush-mode-revert-preserves-prompt-history ()
+  "Reverting replaces the session but keeps the prompt history."
   (brush-mode-test--with-buffer
     (let ((directory (make-temp-file "brush-mode-revert-" t))
-          old cwd)
+          old cwd history)
       (unwind-protect
           (progn
             (brush-mode-test--submit
@@ -545,10 +545,15 @@
             (brush-mode-test--submit "echo old")
             (brush-mode-test--wait-idle)
             (should list-mode-prompt-history)
+            (setq history list-mode-prompt-history)
             (list-mode-prompt-set-input "draft")
             (setq old brush-mode--session
                   cwd (brush-session-cwd old))
             (revert-buffer t t)
+            (should (equal list-mode-prompt-history history))
+            (list-mode-prompt-previous)
+            (should (equal (list-mode-prompt-input) "echo old"))
+            (list-mode-prompt-set-input "")
             (should-not (eq brush-mode--session old))
             (should-not (brush-session-handle old))
             (should (= (seq-length brush-mode--session) 0))
@@ -558,7 +563,6 @@
                            (file-name-as-directory
                             (file-truename cwd))))
             (should (null list-mode-rows))
-            (should-not list-mode-prompt-history)
             (should (equal (list-mode-prompt-input) ""))
             (should (list-mode-prompt-in-prompt-p))
             (brush-mode-test--submit "echo fresh")
@@ -570,7 +574,9 @@
                                   (brush-execution-started
                                    (brush-execution-row-execution
                                     (car list-mode-rows))))
-                                 "0" "echo fresh"))))
+                                 "0" "echo fresh")))
+            (should (equal list-mode-prompt-history
+                           (cons "echo fresh" history))))
         (when (brush-mode--session-live-p)
           (brush-session-close brush-mode--session))
         (delete-directory directory t)))))
